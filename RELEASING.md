@@ -153,4 +153,4 @@ After the first release:
 - **Packages:** make the four packages public (two images, two charts) and check that each one is linked to this repository.
 - **Immutable releases: on**, so the assets and the tag of a published release cannot change.
 
-Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label of Dependabot. The `Label` workflow sets them from the title of a pull request.
+Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label of Dependabot. The `Label` workflow sets them from the title of a pull request. It has no right to label a pull request from a fork: set the labels that its title asks for before you merge it.

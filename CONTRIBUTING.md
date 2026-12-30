@@ -49,7 +49,7 @@ docs: explain the access log fields
 - **A breaking change has `!` before the colon.** [RELEASING.md](RELEASING.md) says what counts as one.
 - **The scope is optional**, in lower case: the part that changes, such as `proxy`, `controller`, `chart` or `bench`. Three scopes have a meaning: `deps` for a dependency update, `security` for a security fix and `release` for a release.
 - **The description** says what the change does, in at most 72 characters for the whole title, with no period at the end.
-- **The labels come from the title.** The `Label` workflow sets `feature`, `bug`, `breaking`, `dependencies`, `security` and `skip-changelog`: do not set them by hand. They sort the release notes and decide the next version number.
+- **The labels come from the title.** The `Label` workflow sets `feature`, `bug`, `breaking`, `dependencies`, `security` and `skip-changelog`: do not set them by hand. It cannot label a pull request from a fork: a maintainer sets those labels in the review. They sort the release notes and decide the next version number.
 
 **The branch** in this repository is named `type/short-description`, with the same types and in lower case: `feat/grpc-route`, `fix/142-idle-connections`. A release uses `release/1.4.2`. GitHub refuses other names. A branch in your fork can have any name.
 
