@@ -20,7 +20,7 @@ cargo test -p windgap-core
 | [`security.yml`](../.github/workflows/security.yml) | Every pull request and push to `main`, and once a week | Trivy on the repository, CodeQL, a review of new dependencies, the OpenSSF Scorecard, and a scan of the released images |
 | [`pull-request.yml`](../.github/workflows/pull-request.yml) | Every pull request, also when its title or description changes | The title, the branch name and, from a fork, the linked issue, as [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests) asks |
 | [`label.yml`](../.github/workflows/label.yml) | Every pull request, also when its title changes | The labels that the title asks for |
-| [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml`, then the images, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
+| [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml` while the images build, then the version tags, the signatures, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
 
 Dependabot opens the pull requests for new versions of crates, Go modules, actions and base images.
 

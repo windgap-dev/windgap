@@ -83,8 +83,8 @@ Only the latest release gets fixes, as [SECURITY.md](SECURITY.md) says.
 4. **The `Release` workflow does the rest.** It:
    - checks that the tag is on `main`, names the version in the files, and has a section in the changelog
    - runs every job of the `CI` workflow, the cluster tests and the conformance suite included
-   - builds both images on an amd64 and an arm64 runner, with an SBOM and build provenance
-   - puts the platforms together under the version tag and signs the images with [cosign](https://github.com/sigstore/cosign)
+   - at the same time, builds both images on an amd64 and an arm64 runner, with an SBOM and build provenance, and pushes them without a tag
+   - once every check has passed, puts the platforms together under the version tag and signs the images with [cosign](https://github.com/sigstore/cosign)
    - packages both charts, pushes them as OCI artifacts and signs them
    - writes the GitHub release: the section of the changelog, how to install, and the merged pull requests with their authors ([.github/release.yml](.github/release.yml) sorts them by label)
 5. **Look at the result.** Read the release notes, check a signature, and install the release in a test cluster.
