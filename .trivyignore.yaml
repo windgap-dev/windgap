@@ -1,0 +1,14 @@
+# Findings that describe what the controller is for. Each one says why.
+misconfigurations:
+  - id: KSV-0041
+    paths: ["deploy/helm/windgap/templates/rbac.yaml"]
+    statement: >-
+      The controller reads the TLS Secrets of the listeners and keeps the
+      certificate of its config stream in one. `watchNamespaces` limits the
+      namespaces, and `controller.configStream.tls.existingSecret` takes the
+      write access away.
+  - id: KSV-0056
+    paths: ["deploy/helm/windgap/templates/rbac.yaml"]
+    statement: >-
+      The controller creates the Service of each Gateway and the NetworkPolicy
+      of its config stream. That is its job.

@@ -1,0 +1,32 @@
+{{- if .Values.networkPolicy.enabled }}
+# Only the proxies talk to the controller. The token check on the config
+# stream does not depend on this.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "windgap.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "windgap.labels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: config
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: windgap-proxy
+              app.kubernetes.io/managed-by: windgap
+          {{- with include "windgap.watchNamespaces" . }}
+          namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: {{ splitList "," . | toJson }}
+          {{- else }}
+          namespaceSelector: {}
+          {{- end }}
+{{- end }}

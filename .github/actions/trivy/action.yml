@@ -1,0 +1,21 @@
+name: Install Trivy
+description: Installs the pinned Trivy release and checks the download against its checksum.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        TRIVY_VERSION: 0.77.0
+        TRIVY_SHA256_X64: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        TRIVY_SHA256_ARM64: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+      run: |
+        case "${RUNNER_ARCH}" in
+          X64) file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" sum="${TRIVY_SHA256_X64}" ;;
+          ARM64) file="trivy_${TRIVY_VERSION}_Linux-ARM64.tar.gz" sum="${TRIVY_SHA256_ARM64}" ;;
+          *) echo "no Trivy for ${RUNNER_ARCH}" >&2; exit 1 ;;
+        esac
+        curl -fsSLo trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${file}"
+        printf '%s  %s\n' "${sum}" trivy.tar.gz | sha256sum --check
+        tar -xzf trivy.tar.gz trivy
+        sudo install trivy /usr/local/bin/

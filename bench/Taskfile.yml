@@ -1,0 +1,86 @@
+version: "3"
+
+# The benchmark has a cluster and a kubeconfig of its own. Every command names
+# that kubeconfig itself, so one set in the shell is never used.
+vars:
+  BENCH_CLUSTER: windgap-bench
+  BENCH_KUBECONFIG: "{{.ROOT_DIR}}/.bench/kubeconfig"
+  BENCH_ENV: KUBECONFIG={{.ROOT_DIR}}/.bench/kubeconfig CLUSTER=windgap-bench WINDGAP_VERSION={{.VERSION}}
+
+tasks:
+  up:
+    desc: Create the benchmark's k3d cluster
+    status:
+      - k3d cluster get {{.BENCH_CLUSTER}}
+    cmds:
+      - mkdir -p .bench
+      # etcd, as the SQLite default stalls under thousands of writes. Gateways
+      # get their addresses from MetalLB, so k3d's load balancers are off.
+      - >-
+        k3d cluster create {{.BENCH_CLUSTER}}
+        --kubeconfig-update-default=false --kubeconfig-switch-context=false --no-lb
+        --k3s-arg "--cluster-init@server:0"
+        --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=servicelb@server:0"
+        --k3s-arg "--kubelet-arg=max-pods=250@server:0" --wait
+      - k3d kubeconfig get {{.BENCH_CLUSTER}} > {{.BENCH_KUBECONFIG}}
+
+  install:
+    desc: "Install the gateways to compare. All of them, or the steps after --: base, a gateway's name, gateways"
+    deps: [up]
+    cmds:
+      - "{{.BENCH_ENV}} bench/install.sh {{.CLI_ARGS | default \"all\"}}"
+
+  image:
+    desc: Build the benchmark tool's image and load it into the cluster
+    deps: [up]
+    cmds:
+      - docker build -q -f bench/Dockerfile -t windgap-bench:{{.VERSION}} .
+      - k3d image import -c {{.BENCH_CLUSTER}} windgap-bench:{{.VERSION}}
+
+  run:
+    desc: "Run one test: task bench:run -- traffic. Tests: traffic scale listenerset probe change rollout bad-config attached. GATEWAYS=a,b limits the gateways"
+    cmds:
+      - "{{.BENCH_ENV}} bench/run.sh {{.CLI_ARGS}}"
+
+  restart:
+    desc: Give every controller and proxy new pods, so a test starts from idle memory
+    cmds:
+      - "{{.BENCH_ENV}} bench/install.sh restart"
+
+  all:
+    desc: Run every test at the size of bench/RESULTS.md, about two hours
+    cmds:
+      - "{{.BENCH_ENV}} bench/run.sh bad-config"
+      - "{{.BENCH_ENV}} bench/run.sh change"
+      - "{{.BENCH_ENV}} bench/run.sh rollout --target=backend"
+      - "{{.BENCH_ENV}} bench/run.sh rollout --target=gateway"
+      - "{{.BENCH_ENV}} bench/run.sh attached"
+      - "{{.BENCH_ENV}} bench/run.sh probe"
+      - "{{.BENCH_ENV}} bench/run.sh probe --burst"
+      # The tests that record memory start from new pods.
+      - task: restart
+      - "{{.BENCH_ENV}} bench/run.sh traffic"
+      - task: restart
+      - "{{.BENCH_ENV}} bench/run.sh scale --namespaces=10 --routes=10"
+      - task: restart
+      - "{{.BENCH_ENV}} bench/run.sh scale --namespaces=50 --routes=100"
+      - task: restart
+      - "{{.BENCH_ENV}} bench/run.sh scale --namespaces=10 --routes=10 --keepalive"
+      - task: restart
+      - "{{.BENCH_ENV}} bench/run.sh listenerset --namespaces=5 --tenants=10"
+
+  charts:
+    desc: Draw the charts of bench/RESULTS.md into docs/images, from the numbers in bench/charts.py
+    cmds:
+      - python3 bench/charts.py
+
+  kubectl:
+    desc: "kubectl in the benchmark cluster: task bench:kubectl -- get gateways -A"
+    cmds:
+      - "{{.BENCH_ENV}} kubectl {{.CLI_ARGS}}"
+
+  down:
+    desc: Delete the benchmark cluster
+    cmds:
+      - k3d cluster delete {{.BENCH_CLUSTER}}
+      - rm -rf .bench

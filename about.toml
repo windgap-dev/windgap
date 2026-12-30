@@ -1,0 +1,22 @@
+# Rules of `cargo about`, which writes the license texts of the dependencies
+# into the images. Keep `accepted` the same as `allow` in deny.toml.
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# The platforms the images are built for.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+# What ends up in a binary: no build or dev dependencies.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

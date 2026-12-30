@@ -1,0 +1,144 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "windgap.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "windgap.name" . }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses/status]
+    verbs: [patch, update]
+  # Labels, for allowedRoutes namespace selectors.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch]
+  # Asks whose service account token a proxy shows.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  {{- if not .Values.watchNamespaces }}
+  {{- include "windgap.namespaceRules" . | nindent 2 }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "windgap.name" . }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "windgap.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "windgap.name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- range $namespace := splitList "," (include "windgap.watchNamespaces" .) | compact }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "windgap.name" $ }}-watch
+  namespace: {{ $namespace }}
+  labels: {{- include "windgap.labels" $ | nindent 4 }}
+rules:
+  {{- include "windgap.namespaceRules" $ | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "windgap.name" $ }}-watch
+  namespace: {{ $namespace }}
+  labels: {{- include "windgap.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "windgap.name" $ }}-watch
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "windgap.name" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+---
+# What the controller keeps in its own namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "windgap.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+rules:
+  # The leader lease of the controller replicas.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+  {{- with .Values.controller.configStream }}
+  {{- if not .insecure }}
+  # The certificate of the config stream.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ include "windgap.configTLSSecret" $ }}]
+    verbs: [get, list, watch{{ if not .tls.existingSecret }}, update{{ end }}]
+  {{- if not .tls.existingSecret }}
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  {{- end }}
+  {{- end }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "windgap.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "windgap.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "windgap.name" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# For people, not for the controller: bind these to who may read or change
+# WindgapParameters. Changing one can run containers, see
+# controller.allowImageAndOverlays.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-parameters-view
+  labels:
+    {{- include "windgap.labels" . | nindent 4 }}
+    {{- if .Values.rbac.aggregateRoles }}
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+    {{- end }}
+rules:
+  - apiGroups: [gateway.windgap.dev]
+    resources: [windgapparameters]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-parameters-edit
+  labels:
+    {{- include "windgap.labels" . | nindent 4 }}
+    {{- if .Values.rbac.aggregateRoles }}
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    {{- end }}
+rules:
+  - apiGroups: [gateway.windgap.dev]
+    resources: [windgapparameters]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]

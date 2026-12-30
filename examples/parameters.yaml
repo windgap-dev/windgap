@@ -1,0 +1,34 @@
+# Settings for the proxies of one Gateway: the Gateway from quickstart.yaml
+# scales between 2 and 6 replicas on CPU, and waits longer on shutdown.
+# Autoscaling needs the cluster's metrics server.
+apiVersion: gateway.windgap.dev/v1alpha1
+kind: WindgapParameters
+metadata:
+  name: edge
+spec:
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 60
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+  shutdown:
+    delaySeconds: 10
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  gatewayClassName: windgap
+  infrastructure:
+    parametersRef:
+      group: gateway.windgap.dev
+      kind: WindgapParameters
+      name: edge
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP

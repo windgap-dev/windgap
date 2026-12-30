@@ -1,0 +1,127 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "windgap.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  selector:
+    matchLabels: {{- include "windgap.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "windgap.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "windgap.name" . }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      # Replicas on different nodes and zones where the cluster has them.
+      topologySpreadConstraints:
+        {{- range list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+        - maxSkew: 1
+          topologyKey: {{ . }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "windgap.labels" $ | nindent 14 }}
+        {{- end }}
+      containers:
+        - name: controller
+          image: "{{ .Values.controller.image.repository }}:{{ .Values.controller.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+          env:
+            - name: WINDGAP_CONTROLLER_NAME
+              value: {{ .Values.gatewayClass.controllerName | quote }}
+            - name: WINDGAP_CONFIG_ENDPOINT
+              value: "{{ if .Values.controller.configStream.insecure }}http{{ else }}https{{ end }}://{{ include "windgap.name" . }}.{{ .Release.Namespace }}.svc:18000"
+            {{- if .Values.controller.configStream.insecure }}
+            - name: WINDGAP_INSECURE_CONFIG_STREAM
+              value: "true"
+            {{- else }}
+            - name: WINDGAP_CONFIG_TLS_SECRET
+              value: {{ include "windgap.configTLSSecret" . }}
+            - name: WINDGAP_MAX_STREAM_AGE_SECONDS
+              value: {{ .Values.controller.configStream.maxAgeSeconds | quote }}
+            {{- if .Values.controller.configStream.tls.existingSecret }}
+            - name: WINDGAP_CONFIG_TLS_PROVIDED
+              value: "true"
+            {{- end }}
+            {{- end }}
+            - name: WINDGAP_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- with include "windgap.watchNamespaces" . }}
+            - name: WINDGAP_WATCH_NAMESPACES
+              value: {{ . | quote }}
+            {{- end }}
+            - name: WINDGAP_ALLOW_IMAGE_AND_OVERLAYS
+              value: {{ .Values.controller.allowImageAndOverlays | kebabcase }}
+            - name: WINDGAP_PROXY_IMAGE
+              value: "{{ .Values.proxy.image.repository }}:{{ .Values.proxy.image.tag | default .Chart.AppVersion }}"
+            - name: WINDGAP_LEASE_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: WINDGAP_LEASE_NAME
+              value: {{ include "windgap.name" . }}
+            - name: WINDGAP_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: WINDGAP_LOG
+              value: {{ .Values.controller.logLevel | quote }}
+          ports:
+            - name: config
+              containerPort: 18000
+            - name: health
+              containerPort: 8081
+          # Ready once it serves config. Alive from the start, also while it
+          # waits for its certificate.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+          resources: {{- toYaml .Values.controller.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "windgap.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "windgap.labels" . | nindent 4 }}
+  ports:
+    - name: config
+      port: 18000
+      targetPort: config
+      {{- if .Values.controller.configStream.insecure }}
+      appProtocol: kubernetes.io/h2c
+      {{- end }}
+{{- if gt (int .Values.controller.replicas) 1 }}
+---
+# Node drains and upgrades take one controller at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "windgap.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "windgap.labels" . | nindent 6 }}
+{{- end }}

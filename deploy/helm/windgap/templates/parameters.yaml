@@ -1,0 +1,11 @@
+# The proxy settings of every Gateway of the GatewayClass, from the proxy.*
+# values. Change the values, not this resource: an upgrade writes it again.
+apiVersion: gateway.windgap.dev/v1alpha1
+kind: WindgapParameters
+metadata:
+  name: {{ include "windgap.defaults" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "windgap.labels" . | nindent 4 }}
+spec:
+  {{- $values := dict "replicas" .Values.proxy.replicas "resources" .Values.proxy.resources "shutdown" .Values.proxy.shutdown "accessLog" .Values.proxy.accessLog "service" (dict "type" .Values.proxy.serviceType) }}
+  {{- toYaml (mergeOverwrite $values (deepCopy .Values.proxy.parameters)) | nindent 2 }}

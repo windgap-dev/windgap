@@ -1,0 +1,84 @@
+# Development
+
+You need Rust (the version in `rust-toolchain.toml`, installed by rustup on first use) and CMake.
+
+```sh
+task check        # format check, clippy, tests
+task deny         # dependency rules in deny.toml, needs cargo-deny
+task licenses     # license texts of the dependencies, as the image build collects them, needs cargo-about
+task scan         # vulnerable dependencies, secrets and risky settings, needs trivy
+task version      # the version, and that the crates and both charts carry it
+task crd          # rewrites the WindgapParameters CRD in the CRD chart after a change to its Rust types
+cargo test -p windgap-core
+```
+
+## Continuous integration
+
+| Workflow | When | What it does |
+|---|---|---|
+| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request and push to `main`, and once a day | Format, clippy and tests on amd64 and arm64, chart lint, the version check, a check of the workflows, the cluster tests with the conformance suite, a scan of the built images, and `cargo deny` |
+| [`security.yml`](../.github/workflows/security.yml) | Every pull request and push to `main`, and once a week | Trivy on the repository, CodeQL, a review of new dependencies, the OpenSSF Scorecard, and a scan of the released images |
+| [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml`, then the images, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
+
+Dependabot opens the pull requests for new versions of crates, Go modules, actions and base images.
+
+## Tests
+
+`cargo test --workspace` needs no cluster and no network.
+
+| Where | What it checks |
+|---|---|
+| `windgap-core` | Route matching and precedence, path expressions, hostnames, backend choice, the wait between tries, and patches: a random run of changes patches to the same snapshot, and a table made from the one before is the table of the new snapshot |
+| `windgap-proto` | The snapshot and a patch survive the trip over the wire, and bad input is rejected |
+| `windgap-controller` | Translation of Gateway API resources, ListenerSets included; that a pass which keeps results gives what a fresh one gives, and so does a random run of passes over changes only; status and what is still to write; when freed memory goes back to the system; `WindgapParameters`; the generated resources and when they are applied again; the config server, what it sends whole and what as one patch or several, its certificate, and the token and pod check against a fake API server |
+| `windgap-controller`, `src/chart.rs` | The chart as Helm renders it: the controller's rights with and without `watchNamespaces`, the NetworkPolicy, the pod's security settings. These tests need `helm`; without it they check nothing, except in CI, where they fail |
+| `windgap-proxy`, `src/e2e.rs` | The real proxy inside the test, with backends and clients on loopback: routing, request and response header changes, redirects, route and Gateway timeouts, retries, HTTP/2, WebSockets, the probes, an HTTPS listener, the access log's lines, several runtimes on the same ports, and requests larger than the read buffer |
+| `windgap-proxy`, `tests/shutdown.rs` | The proxy binary as a process: it gets its config from a fake controller, and on SIGTERM it lets the requests of every runtime finish and exits. On Linux, that it runs without transparent huge pages |
+
+The rest needs a cluster, and CI has one. Its `cluster` job creates a k3d cluster and runs what you can run yourself:
+
+| Task | What it checks |
+|---|---|
+| `task dev:deploy` | The images build, the charts install, the controllers become ready |
+| `task dev:smoke`, `task dev:smoke:https` | A request through a Gateway of the installed chart, over HTTP and HTTPS |
+| `task dev:smoke:security` | A pod made by hand under a Gateway's account is refused by the controller, and one without the proxies' labels does not reach it |
+| `task conformance` | The upstream suite: the controller's status and the proxies' behaviour |
+
+## Conformance
+
+```sh
+task conformance                    # the upstream suite, HTTP profile, as a pod in the dev cluster
+task conformance -- -run-test=HTTPRouteWeight
+```
+
+The suite runs as a pod because it sends requests to Gateway addresses, which are reachable only inside the cluster network. The task switches the proxy Services to `ClusterIP`; `task dev:deploy` switches them back.
+
+`ListenerSet` is claimed only where the cluster has the kind. The suite skips the tests of the features Windgap does not claim.
+
+## Benchmark
+
+`bench/` compares Windgap with six other Gateway API implementations in one cluster. How to run it is in [bench/README.md](../bench/README.md), the results in [bench/RESULTS.md](../bench/RESULTS.md).
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `proto/` | The config contract between controller and proxy |
+| `crates/windgap-core` | Snapshot model, route matching, backend choice. No Pingora or Kubernetes dependency |
+| `crates/windgap-proto` | Generated gRPC code and its conversion to the core model |
+| `crates/windgap-controller` | Watches, translation, status, the `WindgapParameters` type, the per-Gateway deployer, and the config server with its certificate and token check, and the health endpoints |
+| `crates/windgap-proxy` | The Pingora data plane |
+| `deploy/` | Dockerfile and two Helm charts: `windgap-crds` and `windgap` |
+| `examples/` | Manifests to try |
+| `test/conformance` | Runner for the upstream Gateway API conformance suite. Run with `task conformance` |
+| `bench/` | The benchmark against other gateways: its tool (`windgap-bench`), install script and results |
+
+Routing decisions live in `windgap-core` so they can be tested without a proxy or a cluster, and so the proxy framework stays replaceable.
+
+## Licensing
+
+Windgap is licensed under the [Apache License 2.0](../LICENSE), and contributions are accepted under the same license.
+
+- **Dependencies need a license on the list in [`deny.toml`](../deny.toml).** `task deny` checks it, and so does CI. The same list is in [`about.toml`](../about.toml), which the image build uses to collect the license texts of everything compiled into the binaries. `task licenses` runs that step on its own.
+- **Code from elsewhere needs a compatible license** and keeps its copyright and license notices. Code without a license cannot be used.
+- **[`NOTICE`](../NOTICE) travels with the code** and with the images.

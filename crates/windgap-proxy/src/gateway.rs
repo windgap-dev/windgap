@@ -1,0 +1,409 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use async_trait::async_trait;
+use http::header::{CONTENT_LENGTH, HOST, LOCATION};
+use pingora::http::{RequestHeader, ResponseHeader};
+use pingora::proxy::{FailToProxy, ProxyHttp, Session};
+use pingora::upstreams::peer::HttpPeer;
+use pingora::{Error, ErrorSource, ErrorType, Result};
+use windgap_core::{CompiledRoute, Pick, Redirect, RequestView, RoutingTable};
+
+use crate::access::{AccessLog, Entry};
+use crate::drain::{InFlight, Lifecycle};
+
+/// A port the proxy listens on.
+#[derive(Debug, Clone, Copy)]
+pub struct Listener {
+    /// The port in the Gateway spec that this one stands for.
+    pub gateway_port: u16,
+    pub tls: bool,
+}
+
+/// Routes requests with the current [`RoutingTable`].
+#[derive(Clone)]
+pub struct Gateway {
+    table: Arc<ArcSwap<RoutingTable>>,
+    /// By the port the proxy binds.
+    listeners: HashMap<u16, Listener>,
+    lifecycle: Arc<Lifecycle>,
+    timeouts: Timeouts,
+    access: Arc<AccessLog>,
+}
+
+/// How long the proxy waits. `None` is no limit.
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// For a client connection with no request on it. 0 is no limit.
+    pub idle_seconds: u64,
+    /// For a client to send or take more bytes.
+    pub client: Option<Duration>,
+    pub backend_connect: Option<Duration>,
+    /// For a backend to send or take more bytes.
+    pub backend: Option<Duration>,
+}
+
+pub struct Ctx {
+    route: Option<Arc<CompiledRoute>>,
+    upstream: Option<SocketAddr>,
+    /// When the route's request timeout ends.
+    deadline: Option<Instant>,
+    /// When the time of the current try at a backend ends.
+    try_deadline: Option<Instant>,
+    /// Tries at a backend so far.
+    tries: usize,
+    /// The endpoints of the tries before the last one. Empty for all but
+    /// the requests that are tried again.
+    tried: Vec<SocketAddr>,
+    /// Set when a backend's answer was dropped to try again.
+    answer_dropped: bool,
+    /// Keeps the shutdown waiting for this request.
+    _in_flight: InFlight,
+}
+
+/// What a request gets after routing.
+enum Outcome {
+    Forward(SocketAddr),
+    Redirect(http::StatusCode, String),
+    Fail(u16),
+}
+
+impl Gateway {
+    pub fn new(
+        table: Arc<ArcSwap<RoutingTable>>,
+        listeners: HashMap<u16, Listener>,
+        lifecycle: Arc<Lifecycle>,
+        timeouts: Timeouts,
+        access: Arc<AccessLog>,
+    ) -> Self {
+        Self { table, listeners, lifecycle, timeouts, access }
+    }
+
+    /// Seconds a client connection may stay open with no request on it.
+    pub fn idle_seconds(&self) -> u64 {
+        self.timeouts.idle_seconds
+    }
+
+    fn listener(&self, session: &Session) -> Option<Listener> {
+        let bind_port = session.server_addr()?.as_inet()?.port();
+        self.listeners.get(&bind_port).copied()
+    }
+
+    fn route(&self, session: &Session, ctx: &mut Ctx) -> Outcome {
+        let Some(listener) = self.listener(session) else { return Outcome::Fail(404) };
+        let table = self.table.load();
+        let req = session.req_header();
+        let host = req.uri.host().or_else(|| req.headers.get(HOST)?.to_str().ok()).unwrap_or_default();
+        let view = RequestView { host, method: &req.method, path: req.uri.path(), headers: &req.headers };
+        let Some(route) = table.find(listener.gateway_port, &view) else { return Outcome::Fail(404) };
+        ctx.route = Some(route.clone());
+        ctx.deadline = route.timeouts().request.map(|limit| Instant::now() + limit);
+
+        if let Some(redirect) = route.redirect() {
+            return Outcome::Redirect(redirect.status, location(redirect, listener, host, req));
+        }
+        match route.pick() {
+            Pick::Endpoint(addr) => Outcome::Forward(addr),
+            Pick::NoEndpoints => Outcome::Fail(503),
+            Pick::NoBackend => Outcome::Fail(500),
+        }
+    }
+
+    /// Whether the route lets this request try a backend again. A request
+    /// whose body is too large to send twice, or whose answer has started,
+    /// cannot.
+    fn may_retry(session: &Session, ctx: &Ctx) -> bool {
+        ctx.route.as_ref().and_then(|route| route.retry()).is_some_and(|retry| retry.allows_another(ctx.tries))
+            && !session.as_ref().retry_buffer_truncated()
+            && session.response_written().is_none()
+    }
+}
+
+/// The sooner of two limits. `None` is no limit.
+fn sooner(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Between half of `wait` and all of it, so that the new tries of many
+/// requests do not arrive together.
+fn spread(wait: Duration) -> Duration {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.subsec_nanos());
+    wait / 2 + (wait / 2).mul_f64(f64::from(nanos % 1000) / 1000.0)
+}
+
+fn status(code: u16, why: &'static str) -> Box<Error> {
+    Error::explain(ErrorType::HTTPStatus(code), why)
+}
+
+/// The status for a request that failed, or 0 when the client is gone.
+fn error_status(error: &Error) -> u16 {
+    use ErrorType::{ConnectTimedout, ConnectionClosed, ReadError, ReadTimedout, WriteError};
+    use ErrorType::{HTTPStatus, TLSHandshakeTimedout, WriteTimedout};
+    match (error.esource(), error.etype()) {
+        (_, HTTPStatus(code)) => *code,
+        (ErrorSource::Upstream, ConnectTimedout | TLSHandshakeTimedout | ReadTimedout | WriteTimedout) => 504,
+        (ErrorSource::Upstream, _) => 502,
+        (ErrorSource::Downstream, ReadTimedout) => 408,
+        (ErrorSource::Downstream, WriteError | ReadError | ConnectionClosed | WriteTimedout) => 0,
+        (ErrorSource::Downstream, _) => 400,
+        (ErrorSource::Internal | ErrorSource::Unset, _) => 500,
+    }
+}
+
+fn location(redirect: &Redirect, listener: Listener, host: &str, req: &RequestHeader) -> String {
+    let scheme = if listener.tls { "https" } else { "http" };
+    let path_and_query = req.uri.path_and_query().map_or("/", |p| p.as_str());
+    redirect.location(scheme, host, listener.gateway_port, path_and_query)
+}
+
+#[async_trait]
+impl ProxyHttp for Gateway {
+    type CTX = Ctx;
+
+    fn new_ctx(&self) -> Ctx {
+        Ctx {
+            route: None,
+            upstream: None,
+            deadline: None,
+            try_deadline: None,
+            tries: 0,
+            tried: Vec::new(),
+            answer_dropped: false,
+            _in_flight: self.lifecycle.track(),
+        }
+    }
+
+    async fn request_filter(&self, session: &mut Session, ctx: &mut Ctx) -> Result<bool> {
+        session.set_read_timeout(self.timeouts.client);
+        session.set_write_timeout(self.timeouts.client);
+        if self.lifecycle.is_draining() {
+            // Asks an HTTP/1 client to open its next connection elsewhere.
+            session.set_keepalive(None);
+        } else if session.get_keepalive().is_some() {
+            // Pingora keeps an HTTP/1 connection without a limit by default.
+            // A client that asked to close keeps that.
+            session.set_keepalive(Some(self.timeouts.idle_seconds));
+        }
+        match self.route(session, ctx) {
+            Outcome::Forward(addr) => {
+                ctx.upstream = Some(addr);
+                Ok(false)
+            }
+            Outcome::Redirect(status, location) => {
+                let mut response = ResponseHeader::build(status, Some(2))?;
+                response.insert_header(LOCATION, location)?;
+                response.insert_header(CONTENT_LENGTH, 0)?;
+                session.write_response_header(Box::new(response), true).await?;
+                Ok(true)
+            }
+            Outcome::Fail(status) => {
+                session.respond_error(status).await?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Runs once for every try at a backend.
+    async fn upstream_peer(&self, _session: &mut Session, ctx: &mut Ctx) -> Result<Box<HttpPeer>> {
+        let internal = || Error::explain(ErrorType::InternalError, "no upstream chosen");
+        let route = ctx.route.clone().ok_or_else(internal)?;
+        let mut addr = ctx.upstream.ok_or_else(internal)?;
+        let left = |deadline: Option<Instant>| deadline.map(|at| at.saturating_duration_since(Instant::now()));
+        if ctx.tries > 0 {
+            ctx.tried.push(addr);
+            if let Some(retry) = route.retry() {
+                let wait = spread(retry.wait(u32::try_from(ctx.tries).unwrap_or(u32::MAX)));
+                tokio::time::sleep(left(ctx.deadline).map_or(wait, |left| wait.min(left))).await;
+            }
+            addr = match route.pick_another(&ctx.tried) {
+                Pick::Endpoint(addr) => addr,
+                Pick::NoEndpoints => return Err(status(503, "no endpoint for a new try")),
+                Pick::NoBackend => return Err(status(500, "no backend for a new try")),
+            };
+            ctx.upstream = Some(addr);
+        }
+        let left = left(ctx.deadline);
+        if left.is_some_and(|left| left.is_zero()) {
+            return Err(status(504, "the route's request timeout ended"));
+        }
+        // What this try may take: the rest of the request's time, and no
+        // more than the route gives one try.
+        let limit = sooner(left, route.timeouts().backend_request);
+        ctx.try_deadline = limit.map(|limit| Instant::now() + limit);
+        ctx.tries += 1;
+
+        let mut peer = HttpPeer::new(addr, false, String::new());
+        let connect = sooner(self.timeouts.backend_connect, limit);
+        let wait = sooner(self.timeouts.backend, limit);
+        peer.options.connection_timeout = connect;
+        peer.options.total_connection_timeout = connect;
+        peer.options.read_timeout = wait;
+        peer.options.write_timeout = wait;
+        Ok(Box::new(peer))
+    }
+
+    fn fail_to_connect(&self, session: &mut Session, _peer: &HttpPeer, ctx: &mut Ctx, mut e: Box<Error>) -> Box<Error> {
+        // Nothing reached the backend, so any request can go again.
+        if Self::may_retry(session, ctx) {
+            e.set_retry(true);
+        }
+        e
+    }
+
+    fn error_while_proxy(
+        &self,
+        peer: &HttpPeer,
+        session: &mut Session,
+        e: Box<Error>,
+        ctx: &mut Ctx,
+        client_reused: bool,
+    ) -> Box<Error> {
+        let mut e = e.more_context(format!("Peer: {peer}"));
+        let answer_dropped = std::mem::take(&mut ctx.answer_dropped);
+        let idempotent = session.req_header().method.is_idempotent();
+        // A request that may have reached the backend goes again only when
+        // doing it twice is harmless, or the backend answered with a status
+        // the route names.
+        let again = answer_dropped || (idempotent && *e.esource() == ErrorSource::Upstream);
+        if again && Self::may_retry(session, ctx) {
+            e.set_retry(true);
+        } else if !idempotent || session.as_ref().retry_buffer_truncated() {
+            e.set_retry(false);
+        } else {
+            // Pingora's own rule: a kept connection the backend had closed.
+            e.retry.decide_reuse(client_reused);
+        }
+        e
+    }
+
+    async fn upstream_response_filter(
+        &self,
+        session: &mut Session,
+        upstream_response: &mut ResponseHeader,
+        ctx: &mut Ctx,
+    ) -> Result<()> {
+        let code = upstream_response.status.as_u16();
+        let listed =
+            ctx.route.as_ref().and_then(|route| route.retry()).is_some_and(|retry| retry.codes.contains(&code));
+        if listed && Self::may_retry(session, ctx) {
+            ctx.answer_dropped = true;
+            return Err(status(code, "the backend answered with a status the route tries again"));
+        }
+        let Some(route) = &ctx.route else { return Ok(()) };
+        let headers = route.response_headers();
+        for (name, value) in &headers.set {
+            upstream_response.insert_header(name.clone(), value.clone())?;
+        }
+        for (name, value) in &headers.add {
+            upstream_response.append_header(name.clone(), value.clone())?;
+        }
+        for name in &headers.remove {
+            upstream_response.remove_header(name);
+        }
+        Ok(())
+    }
+
+    fn upstream_response_body_filter(
+        &self,
+        _session: &mut Session,
+        _body: &mut Option<bytes::Bytes>,
+        end_of_stream: bool,
+        ctx: &mut Ctx,
+    ) -> Result<Option<Duration>> {
+        if !end_of_stream && ctx.try_deadline.is_some_and(|at| Instant::now() >= at) {
+            let mut e = Error::explain(ErrorType::ReadTimedout, "the route's timeout ended before the answer did");
+            e.esource = ErrorSource::Upstream;
+            return Err(e);
+        }
+        Ok(None)
+    }
+
+    async fn upstream_request_filter(
+        &self,
+        _session: &mut Session,
+        upstream_request: &mut RequestHeader,
+        ctx: &mut Ctx,
+    ) -> Result<()> {
+        let Some(route) = &ctx.route else { return Ok(()) };
+        let headers = route.request_headers();
+        for (name, value) in &headers.set {
+            upstream_request.insert_header(name.clone(), value.clone())?;
+        }
+        for (name, value) in &headers.add {
+            upstream_request.append_header(name.clone(), value.clone())?;
+        }
+        for name in &headers.remove {
+            upstream_request.remove_header(name);
+        }
+        Ok(())
+    }
+
+    async fn fail_to_proxy(&self, session: &mut Session, error: &Error, _ctx: &mut Ctx) -> FailToProxy {
+        let code = error_status(error);
+        if code > 0
+            && let Err(error) = session.respond_error(code).await
+        {
+            tracing::debug!(%error, "could not send the error response");
+        }
+        FailToProxy { error_code: code, can_reuse_downstream: false }
+    }
+
+    async fn logging(&self, session: &mut Session, error: Option<&Error>, ctx: &mut Ctx) {
+        if !self.access.enabled() {
+            return;
+        }
+        let req = session.req_header();
+        self.access.record(&Entry {
+            at: SystemTime::now(),
+            method: &req.method,
+            path: req.uri.path(),
+            status: session.response_written().map_or(0, |r| r.status.as_u16()),
+            route: ctx.route.as_deref().map_or("", CompiledRoute::name),
+            upstream: ctx.upstream,
+            tries: ctx.tries,
+            error: error.map(|error| error as &dyn std::fmt::Display),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(source: ErrorSource, kind: ErrorType) -> u16 {
+        let mut error = Error::new(kind);
+        error.esource = source;
+        error_status(&error)
+    }
+
+    #[test]
+    fn the_sooner_limit_wins_and_waits_are_spread() {
+        let (one, two) = (Some(Duration::from_secs(1)), Some(Duration::from_secs(2)));
+        assert_eq!(sooner(one, two), one);
+        assert_eq!(sooner(None, two), two);
+        assert_eq!(sooner(one, None), one);
+        assert_eq!(sooner(None, None), None);
+        let wait = Duration::from_millis(100);
+        for _ in 0..50 {
+            assert!((wait / 2..=wait).contains(&spread(wait)));
+        }
+    }
+
+    #[test]
+    fn a_timeout_has_its_own_status() {
+        assert_eq!(failed(ErrorSource::Upstream, ErrorType::ReadTimedout), 504);
+        assert_eq!(failed(ErrorSource::Upstream, ErrorType::ConnectTimedout), 504);
+        assert_eq!(failed(ErrorSource::Upstream, ErrorType::ConnectRefused), 502);
+        assert_eq!(failed(ErrorSource::Downstream, ErrorType::ReadTimedout), 408);
+        assert_eq!(failed(ErrorSource::Downstream, ErrorType::ConnectionClosed), 0);
+        assert_eq!(failed(ErrorSource::Downstream, ErrorType::InvalidHTTPHeader), 400);
+        assert_eq!(failed(ErrorSource::Internal, ErrorType::InternalError), 500);
+        assert_eq!(failed(ErrorSource::Upstream, ErrorType::HTTPStatus(503)), 503);
+    }
+}

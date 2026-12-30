@@ -1,0 +1,234 @@
+version: "3"
+
+# The dev cluster has its own kubeconfig, so these tasks never touch the
+# clusters in ~/.kube/config.
+env:
+  KUBECONFIG: "{{.ROOT_DIR}}/.dev/kubeconfig"
+
+includes:
+  bench:
+    taskfile: ./bench/Taskfile.yml
+    dir: .
+
+vars:
+  CLUSTER: windgap
+  # The one version of the crates, the charts and the images.
+  VERSION:
+    sh: deploy/version.sh get
+  GATEWAY_API_VERSION: v1.7.0
+  HOST_PORT: 8080
+  HOST_TLS_PORT: 8443
+
+tasks:
+  default:
+    cmds: [task --list]
+    silent: true
+
+  check:
+    desc: Format check, lint and tests
+    cmds:
+      - cargo fmt --all --check
+      - cargo clippy --workspace --all-targets -- -D warnings
+      - cargo test --workspace
+
+  deny:
+    desc: Check the dependencies for known vulnerabilities, licenses and sources (needs cargo-deny)
+    cmds:
+      - cargo deny --locked check
+
+  scan:
+    desc: Scan for vulnerable dependencies, secrets and risky settings, with the options in trivy.yaml (needs trivy)
+    cmds:
+      - trivy fs .
+
+  version:
+    desc: Print the version and check that the crates and both charts carry it
+    cmds:
+      - deploy/version.sh check
+
+  version:set:
+    desc: "Write a new version into the crates and both charts: task version:set -- 0.2.0"
+    cmds:
+      - deploy/version.sh set {{.CLI_ARGS}}
+
+  licenses:
+    desc: Check that every dependency has an accepted license and a license text for the images (needs cargo-about)
+    cmds:
+      - for: [controller, proxy]
+        cmd: >-
+          cargo about generate --locked --fail --manifest-path crates/windgap-{{.ITEM}}/Cargo.toml
+          deploy/third-party-licenses.hbs > /dev/null
+
+  crd:
+    desc: Rewrite the WindgapParameters CRD in the CRD chart from the Rust types
+    env:
+      WINDGAP_WRITE_CRD: "1"
+    cmds:
+      - cargo test -p windgap-controller the_crd_in_the_chart_matches_the_types
+
+  images:
+    desc: Build the controller and proxy images
+    cmds:
+      - docker build -f deploy/Dockerfile --target controller -t windgap-controller:{{.VERSION}} .
+      - docker build -f deploy/Dockerfile --target proxy -t windgap-proxy:{{.VERSION}} .
+
+  dev:kubeconfig:
+    internal: true
+    # A KUBECONFIG set in the shell wins over the one above, and would point
+    # these tasks at another cluster.
+    preconditions:
+      - sh: test "$KUBECONFIG" = "{{.ROOT_DIR}}/.dev/kubeconfig"
+        msg: KUBECONFIG is set in your shell. Run `unset KUBECONFIG` first, so the dev tasks only reach the dev cluster.
+
+  dev:up:
+    desc: Create a local k3d cluster with the Gateway API CRDs
+    deps: [dev:kubeconfig]
+    status:
+      - k3d cluster get {{.CLUSTER}}
+    cmds:
+      - mkdir -p .dev
+      - >-
+        k3d cluster create {{.CLUSTER}}
+        --kubeconfig-update-default=false --kubeconfig-switch-context=false
+        --k3s-arg "--disable=traefik@server:0"
+        -p "{{.HOST_PORT}}:80@loadbalancer" -p "{{.HOST_TLS_PORT}}:443@loadbalancer" --wait
+      - k3d kubeconfig get {{.CLUSTER}} > .dev/kubeconfig
+      - kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/{{.GATEWAY_API_VERSION}}/standard-install.yaml
+
+  dev:deploy:
+    desc: Build the images and install Windgap into the dev cluster
+    deps: [dev:up]
+    cmds:
+      - task: images
+      - k3d image import -c {{.CLUSTER}} windgap-controller:{{.VERSION}} windgap-proxy:{{.VERSION}}
+      # The CRDs are a chart of their own, so an upgrade updates them.
+      - >-
+        helm upgrade --install windgap-crds deploy/helm/windgap-crds --namespace windgap-system
+        --create-namespace --wait
+      # Helm keeps the last values when none are given, such as the Service
+      # type that `task conformance` sets.
+      # The images built above, in place of the released ones.
+      - >-
+        helm upgrade --install windgap deploy/helm/windgap --namespace windgap-system
+        --create-namespace --reset-values --wait
+        --set controller.image.repository=windgap-controller --set proxy.image.repository=windgap-proxy
+      # The tag does not change between builds, so restart to pick up new images.
+      - kubectl -n windgap-system rollout restart deployment/windgap-controller
+      - kubectl -n windgap-system rollout status deployment/windgap-controller --timeout=90s
+      # The same goes for the proxies the controller runs.
+      - >-
+        kubectl get deployment --all-namespaces -l app.kubernetes.io/managed-by=windgap
+        -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
+        | while read -r ns name; do kubectl -n "$ns" rollout restart "deployment/$name"; done
+
+  dev:smoke:
+    desc: Apply the quickstart and send a request through the Gateway
+    deps: [dev:kubeconfig]
+    cmds:
+      - kubectl apply -f examples/quickstart.yaml
+      - kubectl rollout status deployment/echo --timeout=90s
+      - kubectl wait gateway/edge --for=condition=Programmed --timeout=90s
+      - >-
+        curl -sS --fail-with-body --retry 10 --retry-delay 1 --retry-all-errors
+        -H 'Host: echo.localhost' http://localhost:{{.HOST_PORT}}/
+
+  dev:smoke:https:
+    desc: Apply the HTTPS example with a self-signed certificate and send a request
+    deps: [dev:kubeconfig]
+    cmds:
+      - >-
+        test -f .dev/tls.crt || openssl req -x509 -newkey rsa:2048 -nodes -days 30
+        -subj "/CN=echo.localhost" -addext "subjectAltName=DNS:echo.localhost"
+        -keyout .dev/tls.key -out .dev/tls.crt
+      - >-
+        kubectl create secret tls echo-tls --cert=.dev/tls.crt --key=.dev/tls.key
+        --dry-run=client -o yaml | kubectl apply -f -
+      - kubectl apply -f examples/quickstart.yaml -f examples/https.yaml
+      - kubectl rollout status deployment/echo --timeout=90s
+      - kubectl wait gateway/edge-tls --for=condition=Programmed --timeout=90s
+      - >-
+        curl -sS --fail-with-body --retry 10 --retry-delay 1 --retry-all-errors
+        --cacert .dev/tls.crt --resolve echo.localhost:{{.HOST_TLS_PORT}}:127.0.0.1
+        https://echo.localhost:{{.HOST_TLS_PORT}}/
+
+  dev:smoke:security:
+    desc: Start two pods that pose as proxies of the quickstart Gateway and check that neither gets its config (needs jq)
+    deps: [dev:kubeconfig]
+    cmds:
+      - kubectl delete pod impostor outsider --ignore-not-found
+      # Copies of a proxy pod, made by hand under the proxies' account. The
+      # impostor has the labels the NetworkPolicy lets in, the outsider none.
+      - |
+        for name in impostor outsider; do
+          kubectl get deployment windgap-edge -o json | jq --arg name "$name" '{
+            apiVersion: "v1",
+            kind: "Pod",
+            metadata: {name: $name, labels: (if $name == "impostor" then {
+              "app.kubernetes.io/name": "windgap-proxy", "app.kubernetes.io/managed-by": "windgap"
+            } else {} end)},
+            spec: (.spec.template.spec + {restartPolicy: "Never"})
+          }' | kubectl apply -f -
+        done
+      # The impostor reaches the controller, which refuses it: the Gateway's
+      # Deployment did not make the pod of its token.
+      - |
+        for try in $(seq 60); do
+          if kubectl logs impostor 2>/dev/null | grep -q "not of the Gateway's Deployment"; then break; fi
+          sleep 1
+        done
+        kubectl logs impostor | grep -m1 "not of the Gateway's Deployment"
+      # The outsider does not get as far as the controller, however often it
+      # tries: a pod that is let in gets through within a few seconds.
+      - |
+        for try in $(seq 60); do
+          if [ "$(kubectl logs outsider 2>/dev/null | grep -c 'transport error')" -ge 4 ]; then break; fi
+          sleep 1
+        done
+        test "$(kubectl logs outsider | grep -c 'transport error')" -ge 4
+      - "! kubectl logs outsider | grep -E 'authentication credentials|subscribed|applied snapshot'"
+      - "! kubectl logs impostor | grep -E 'subscribed|applied snapshot'"
+      - kubectl delete pod impostor outsider --wait=false
+
+  dev:logs:
+    desc: Follow the controller logs
+    deps: [dev:kubeconfig]
+    cmds:
+      - kubectl -n windgap-system logs -f deployment/windgap-controller
+
+  dev:down:
+    desc: Delete the dev cluster
+    cmds:
+      - k3d cluster delete {{.CLUSTER}}
+      - rm -rf .dev
+
+  conformance:
+    desc: Run the Gateway API conformance suite (HTTP profile) in the dev cluster. Suite flags go after --
+    deps: [dev:kubeconfig]
+    cmds:
+      - docker build -q -t windgap-conformance:{{.VERSION}} test/conformance
+      - k3d image import -c {{.CLUSTER}} windgap-conformance:{{.VERSION}}
+      # k3d serves one LoadBalancer per port, and the suite creates several
+      # Gateways on port 80. Cluster IPs are reachable from the suite's pod.
+      # `task dev:deploy` puts the Service type back.
+      - >-
+        helm upgrade windgap deploy/helm/windgap --namespace windgap-system
+        --reuse-values --set proxy.serviceType=ClusterIP --wait
+      - kubectl -n windgap-system rollout status deployment/windgap-controller --timeout=90s
+      - kubectl apply -f test/conformance/rbac.yaml
+      - kubectl -n windgap-conformance delete pod conformance --ignore-not-found
+      - >-
+        kubectl -n windgap-conformance run conformance
+        --image=windgap-conformance:{{.VERSION}} --image-pull-policy=Never --restart=Never
+        --overrides='{"spec":{"serviceAccountName":"conformance"}}'
+        -- -test.v -test.timeout=3h -gateway-class=windgap -conformance-profiles=GATEWAY-HTTP
+        -report-output=/tmp/report.yaml -organization=windgap -project=windgap -version={{.VERSION}}
+        -url=https://github.com/windgap-dev/windgap -contact=https://github.com/windgap-dev/windgap/issues
+        {{.CLI_ARGS}}
+      - >-
+        until kubectl -n windgap-conformance get pod conformance -o jsonpath='{.status.phase}' | grep -qv Pending;
+        do sleep 1; done
+      - kubectl -n windgap-conformance logs -f pod/conformance
+      # The log ends a moment before the pod reports how it ended.
+      - >-
+        kubectl -n windgap-conformance wait pod/conformance
+        --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s

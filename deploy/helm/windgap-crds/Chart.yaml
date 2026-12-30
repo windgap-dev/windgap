@@ -1,0 +1,12 @@
+apiVersion: v2
+name: windgap-crds
+description: The custom resource definitions of Windgap. Install it before the windgap chart
+type: application
+version: 0.0.1
+appVersion: "0.0.1"
+home: https://github.com/windgap-dev/windgap
+sources:
+  - https://github.com/windgap-dev/windgap
+keywords: [gateway-api, gateway, ingress, proxy, pingora]
+annotations:
+  artifacthub.io/license: Apache-2.0

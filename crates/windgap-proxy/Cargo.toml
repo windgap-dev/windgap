@@ -1,0 +1,31 @@
+[package]
+name = "windgap-proxy"
+description = "Windgap data plane, built on Pingora."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+windgap-core.workspace = true
+windgap-proto.workspace = true
+anyhow.workspace = true
+arc-swap.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+clap.workspace = true
+http.workspace = true
+mimalloc.workspace = true
+pingora.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tracing-subscriber.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+h2.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+tokio-stream.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "windgap-proto"
+description = "Config contract between the Windgap controller and its proxies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+windgap-core.workspace = true
+http.workspace = true
+prost.workspace = true
+thiserror.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+protoc-bin-vendored.workspace = true
+tonic-prost-build.workspace = true

@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow runs these jobs before it publishes anything.
+  workflow_call:
+  # New advisories arrive without a change in this repository.
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the push before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Both platforms the images are published for.
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup reads rust-toolchain.toml and installs the pinned toolchain.
+      - run: rustup show
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: helm lint deploy/helm/windgap-crds deploy/helm/windgap
+      # The crates and both charts carry the same version.
+      - run: deploy/version.sh check
+
+  # The workflows themselves: syntax, and patterns that leak a token or run
+  # code from a pull request.
+  workflows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - run: pipx run zizmor==1.34.0 --offline .github
+
+  # The chart on a real cluster, k3d: requests through a Gateway, pods that
+  # pose as proxies, and the Gateway API conformance suite.
+  cluster:
+    # Not on the daily run: nothing here changes without a change in the code.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install k3d and Task
+        env:
+          K3D_VERSION: v5.9.0
+          K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+          TASK_VERSION: v3.55.0
+          TASK_SHA256: 82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          curl -fsSLo task.tar.gz "https://github.com/go-task/task/releases/download/${TASK_VERSION}/task_linux_amd64.tar.gz"
+          printf '%s  %s\n' "${K3D_SHA256}" k3d "${TASK_SHA256}" task.tar.gz | sha256sum --check
+          tar -xzf task.tar.gz task
+          sudo install k3d task /usr/local/bin/
+      - uses: ./.github/actions/trivy
+      - run: task dev:deploy
+      # The images as they would be published: the base image's packages and
+      # the crates inside the binaries.
+      - name: Scan the images
+        run: |
+          version=$(deploy/version.sh get)
+          trivy image --scanners vuln "windgap-controller:${version}"
+          trivy image --scanners vuln "windgap-proxy:${version}"
+      - run: task dev:smoke
+      - run: task dev:smoke:https
+      - run: task dev:smoke:security
+      - run: task conformance
+      - name: Show the cluster after a failure
+        if: failure()
+        run: |
+          export KUBECONFIG="$PWD/.dev/kubeconfig"
+          kubectl get pods --all-namespaces -o wide || true
+          kubectl get gatewayclass,gateway,httproute --all-namespaces || true
+          kubectl -n windgap-system logs deployment/windgap-controller --all-pods --tail=300 || true
+          kubectl logs --selector app.kubernetes.io/name=windgap-proxy --all-namespaces --tail=100 --prefix || true
+
+  # Known vulnerabilities, licenses, and crate sources, by the rules in deny.toml.
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bf6969bd3a28ab1842040f7b8c52369e73543eba # v2.1.5
+        with:
+          arguments: --locked

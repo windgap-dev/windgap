@@ -1,0 +1,184 @@
+syntax = "proto3";
+
+package windgap.config.v1alpha1;
+
+// ConfigDiscovery is served by the controller and consumed by the proxies.
+service ConfigDiscovery {
+  // Subscribe returns the current snapshot for one Gateway, then a message
+  // after every change. The first message is a whole snapshot. A later one
+  // is whole too, unless the proxy asked for patches and the change is small:
+  // then it holds only the difference to the message before it.
+  rpc Subscribe(SubscribeRequest) returns (stream Snapshot);
+}
+
+message SubscribeRequest {
+  string gateway_namespace = 1;
+  string gateway_name = 2;
+  // Name of the subscribing proxy, for logs.
+  string node = 3;
+  // The proxy can apply a Snapshot that holds a patch.
+  bool patches = 4;
+}
+
+// Snapshot is everything one Gateway's proxies need to route traffic.
+message Snapshot {
+  // Opaque; changes whenever the content changes.
+  string version = 1;
+  // Empty when `patch` is set.
+  repeated Listener listeners = 2;
+  // When set, the message is not a whole snapshot: it is the one the proxy
+  // has, changed by this patch.
+  Patch patch = 3;
+}
+
+// Patch turns the snapshot with version `base` into the next one. It names
+// positions, so the order of listeners and routes stays exact.
+message Patch {
+  string base = 1;
+  // Positions in the base's listeners that go away, ascending.
+  repeated uint32 remove = 2;
+  // Whole listeners that go in after the removals.
+  repeated PlacedListener put = 3;
+  // Route changes in listeners that stay.
+  repeated RoutesPatch routes = 4;
+}
+
+message PlacedListener {
+  // Position in the new list of listeners. Ascending over a patch.
+  uint32 at = 1;
+  Listener listener = 2;
+}
+
+message RoutesPatch {
+  // Position of the listener in the new list of listeners.
+  uint32 listener = 1;
+  // Positions in the listener's routes that go away, ascending.
+  repeated uint32 remove = 2;
+  // Routes that go in after the removals.
+  repeated PlacedRoute put = 3;
+}
+
+message PlacedRoute {
+  // Position in the listener's new list of routes. Ascending over a patch.
+  uint32 at = 1;
+  Route route = 2;
+}
+
+message Listener {
+  string name = 1;
+  // The port in the Gateway spec. The proxy may bind a different port.
+  uint32 port = 2;
+  repeated Route routes = 3;
+  // The hostname the listener serves. Empty means every host.
+  string hostname = 4;
+  // Set on listeners that terminate TLS.
+  Tls tls = 5;
+}
+
+// Tls carries a private key: the config stream must not be readable by
+// anything but the Gateway's proxies.
+message Tls {
+  // Certificate chain, PEM.
+  string certificate = 1;
+  // Private key, PEM.
+  string private_key = 2;
+}
+
+// Route is one HTTPRoute rule attached to a listener.
+message Route {
+  // namespace/name/rule-index, for logs and metrics.
+  string name = 1;
+  // Hostnames the route serves on this listener. Empty means every host.
+  repeated string hostnames = 2;
+  // A request matches the route if it matches any of these.
+  repeated Match matches = 3;
+  repeated Backend backends = 4;
+  // Applied to the request before it goes to a backend.
+  HeaderModifier request_headers = 5;
+  // When set, the route answers with a redirect and has no backends.
+  Redirect redirect = 6;
+  Timeouts timeouts = 7;
+  // When set, a try at a backend that fails is made again.
+  Retry retry = 8;
+  // Applied to a backend's response before it goes to the client.
+  HeaderModifier response_headers = 9;
+}
+
+// Timeouts of a route. Zero is no limit.
+message Timeouts {
+  // For the whole request, every try included.
+  uint64 request_ms = 1;
+  // For one try at a backend.
+  uint64 backend_request_ms = 2;
+}
+
+message Retry {
+  // Response statuses that are tried again.
+  repeated uint32 codes = 1;
+  // Tries after the first one.
+  uint32 attempts = 2;
+  // The wait before the first new try. Later ones wait longer.
+  uint64 backoff_ms = 3;
+}
+
+// HeaderModifier changes headers in this order: set, add, remove.
+message HeaderModifier {
+  repeated Header set = 1;
+  repeated Header add = 2;
+  repeated string remove = 3;
+}
+
+message Header {
+  string name = 1;
+  string value = 2;
+}
+
+// Redirect leaves every empty or zero part as it was in the request.
+message Redirect {
+  // "http" or "https".
+  string scheme = 1;
+  string hostname = 2;
+  uint32 port = 3;
+  uint32 status = 4;
+}
+
+message Match {
+  PathMatch path = 1;
+  // Empty means every method.
+  string method = 2;
+  // All must match.
+  repeated HeaderMatch headers = 3;
+}
+
+message PathMatch {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_PREFIX = 1;
+    KIND_EXACT = 2;
+    // A regular expression that has to match the whole path.
+    KIND_REGEX = 3;
+  }
+  Kind kind = 1;
+  string value = 2;
+}
+
+message HeaderMatch {
+  string name = 1;
+  string value = 2;
+}
+
+message Backend {
+  // namespace/service:port, for logs and metrics.
+  string name = 1;
+  uint32 weight = 2;
+  // False when the backendRef could not be resolved. Requests that pick
+  // such a backend are answered with 500.
+  bool resolved = 3;
+  repeated Endpoint endpoints = 4;
+}
+
+message Endpoint {
+  // An IP address.
+  string address = 1;
+  uint32 port = 2;
+}

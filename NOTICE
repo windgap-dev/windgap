@@ -1,0 +1,12 @@
+Windgap
+Copyright 2026 The Windgap Authors
+
+This product is licensed under the Apache License, Version 2.0. See the
+LICENSE file.
+
+Windgap's data plane is built on Pingora (https://github.com/cloudflare/pingora),
+Copyright Cloudflare, Inc., licensed under the Apache License, Version 2.0.
+Windgap is not affiliated with Cloudflare.
+
+The controller and proxy images contain third-party software. Its license
+texts are in each image at /licenses/THIRD-PARTY-LICENSES.txt.

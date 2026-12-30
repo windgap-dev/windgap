@@ -1,0 +1,95 @@
+controller:
+  # Every replica serves config to the proxies. One of them, chosen with a
+  # Lease, writes status and the proxy Deployments.
+  replicas: 2
+  image:
+    repository: ghcr.io/windgap-dev/windgap-controller
+    # Defaults to the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # Tracing filter, for example "debug" or "windgap_controller=debug,info".
+  logLevel: info
+  # The stream that brings each proxy its config, which holds the private
+  # keys of its certificates. It runs over TLS and a proxy has to show the
+  # service account token of its Gateway.
+  configStream:
+    # Plain text and no token check: anyone in the cluster can read the keys.
+    # For local experiments only.
+    insecure: false
+    # The controller closes a stream at this age and the proxy subscribes
+    # again with a fresh token. Keep it below an hour, the life of a token.
+    maxAgeSeconds: 1800
+    tls:
+      # A Secret in the release namespace with tls.crt, tls.key and ca.crt,
+      # for example from cert-manager. The certificate must be for
+      # <release>-controller.<namespace>.svc. Empty: the controller creates
+      # and renews a CA and a certificate of its own.
+      existingSecret: ""
+  # Where a WindgapParameters may set `image` and `overlays`. Both can run
+  # any container in the Gateway's namespace.
+  #   Everywhere: in any WindgapParameters
+  #   ClassOnly:  only in the one a GatewayClass points at, such as the
+  #               defaults below
+  #   Never
+  allowImageAndOverlays: Everywhere
+
+# Namespaces the controller works in: it sees Gateways, routes, backends and
+# certificates only there, and has no rights elsewhere. They must exist. The
+# release namespace is always included. Empty means the whole cluster.
+watchNamespaces: []
+
+networkPolicy:
+  # Lets only proxy pods reach the controller's config port. It has an effect
+  # only with a network plugin that enforces NetworkPolicy.
+  enabled: true
+
+rbac:
+  # Adds reading WindgapParameters to the cluster's `view` role, and changing
+  # them to `edit` and `admin`. The two roles <release>-parameters-view and
+  # <release>-parameters-edit exist either way.
+  aggregateRoles: true
+
+proxy:
+  image:
+    repository: ghcr.io/windgap-dev/windgap-proxy
+    tag: ""
+  # The values below are the defaults of every Gateway. The chart writes them
+  # into a WindgapParameters resource and points the GatewayClass at it. A
+  # WindgapParameters of its own changes them for one Gateway.
+  # Type of the Service the controller creates for each Gateway.
+  serviceType: LoadBalancer
+  # Replicas of each Gateway's proxy Deployment.
+  replicas: 2
+  # Resources of the proxy container. Autoscaling on CPU needs the CPU request.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+  shutdown:
+    # After SIGTERM a proxy reports not ready and keeps serving for this long,
+    # so load balancers and kube-proxy stop sending it new connections.
+    delaySeconds: 5
+    # Then it closes its listeners and exits when no request is in flight, or
+    # after this long.
+    drainTimeoutSeconds: 60
+  accessLog:
+    # One line on stdout for every request. Written by a thread of its own:
+    # when that falls behind, lines are dropped and counted, and requests are
+    # never held up.
+    enabled: true
+  # More of the WindgapParameters spec for every Gateway, in the same form:
+  # autoscaling, timeouts, connection, service, pod, overlays. It wins over the
+  # values above.
+  parameters: {}
+
+gatewayClass:
+  create: true
+  name: windgap
+  # GatewayClasses with this controllerName belong to this install.
+  controllerName: windgap.dev/gateway-controller

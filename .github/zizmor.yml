@@ -1,0 +1,6 @@
+# Settings of zizmor, the workflow check that CI runs.
+rules:
+  # The `./` form for an action or workflow of this repository is the one
+  # actionlint accepts.
+  self-repository:
+    disable: true

@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1036 628" width="1036" height="628" role="img" aria-label="Data plane benchmark: Windgap next to six other Gateway API implementations" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<rect width="1036" height="628" rx="8" fill="#ffffff"/>
+<text x="28" y="44" font-size="14" font-weight="600" fill="#191919">Throughput</text>
+<text x="28" y="62" font-size="12" fill="#666666">Requests a second, 256 connections. Higher is better</text>
+<line x1="299.0" y1="82" x2="299.0" y2="254" stroke="#e7e7e7" stroke-width="1"/>
+<text x="299.0" y="269" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">125,000</text>
+<line x1="420.0" y1="82" x2="420.0" y2="254" stroke="#e7e7e7" stroke-width="1"/>
+<text x="420.0" y="269" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">250,000</text>
+<text x="178" y="269" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<text x="168" y="102.0" font-size="12" fill="#191919" text-anchor="end" font-weight="600">Windgap</text>
+<path d="M178,91.0 h205.5 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-205.5 z" fill="#257de0"/>
+<text x="393.5" y="102.0" font-size="12" fill="#191919" font-weight="600" style="font-variant-numeric: tabular-nums">216,439</text>
+<text x="168" y="126.0" font-size="12" fill="#191919" text-anchor="end">Kgateway</text>
+<path d="M178,115.0 h145.7 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-145.7 z" fill="#b0b0b0"/>
+<text x="333.7" y="126.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">154,692</text>
+<text x="168" y="150.0" font-size="12" fill="#191919" text-anchor="end">Istio</text>
+<path d="M178,139.0 h134.2 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-134.2 z" fill="#b0b0b0"/>
+<text x="322.2" y="150.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">142,798</text>
+<text x="168" y="174.0" font-size="12" fill="#191919" text-anchor="end">Envoy Gateway</text>
+<path d="M178,163.0 h123.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-123.9 z" fill="#b0b0b0"/>
+<text x="311.9" y="174.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">132,135</text>
+<text x="168" y="198.0" font-size="12" fill="#191919" text-anchor="end">NGINX Gateway Fabric *</text>
+<path d="M178,187.0 h103.2 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-103.2 z" fill="#b0b0b0"/>
+<text x="291.2" y="198.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">110,722</text>
+<text x="168" y="222.0" font-size="12" fill="#191919" text-anchor="end">Agentgateway</text>
+<path d="M178,211.0 h102.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-102.9 z" fill="#b0b0b0"/>
+<text x="290.9" y="222.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">110,456</text>
+<text x="168" y="246.0" font-size="12" fill="#191919" text-anchor="end">Traefik</text>
+<path d="M178,235.0 h102.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-102.9 z" fill="#b0b0b0"/>
+<text x="290.9" y="246.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">110,412</text>
+<line x1="178" y1="82" x2="178" y2="254" stroke="#c2c2c2" stroke-width="1"/>
+<text x="28" y="288" font-size="11" fill="#666666">* 1.0% of the requests failed</text>
+<text x="538" y="44" font-size="14" font-weight="600" fill="#191919">Throughput for each CPU core</text>
+<text x="538" y="62" font-size="12" fill="#666666">Requests a second for each proxy core, 256 connections. Higher is better</text>
+<line x1="809.0" y1="82" x2="809.0" y2="254" stroke="#e7e7e7" stroke-width="1"/>
+<text x="809.0" y="269" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">30,000</text>
+<line x1="930.0" y1="82" x2="930.0" y2="254" stroke="#e7e7e7" stroke-width="1"/>
+<text x="930.0" y="269" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">60,000</text>
+<text x="688" y="269" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<text x="678" y="102.0" font-size="12" fill="#191919" text-anchor="end" font-weight="600">Windgap</text>
+<path d="M688,91.0 h209.7 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-209.7 z" fill="#257de0"/>
+<text x="907.7" y="102.0" font-size="12" fill="#191919" font-weight="600" style="font-variant-numeric: tabular-nums">52,975</text>
+<text x="678" y="126.0" font-size="12" fill="#191919" text-anchor="end">NGINX Gateway Fabric *</text>
+<path d="M688,115.0 h157.0 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-157.0 z" fill="#b0b0b0"/>
+<text x="855.0" y="126.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">39,918</text>
+<text x="678" y="150.0" font-size="12" fill="#191919" text-anchor="end">Kgateway</text>
+<path d="M688,139.0 h119.1 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-119.1 z" fill="#b0b0b0"/>
+<text x="817.1" y="150.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">30,517</text>
+<text x="678" y="174.0" font-size="12" fill="#191919" text-anchor="end">Envoy Gateway</text>
+<path d="M688,163.0 h110.6 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-110.6 z" fill="#b0b0b0"/>
+<text x="808.6" y="174.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">28,412</text>
+<text x="678" y="198.0" font-size="12" fill="#191919" text-anchor="end">Istio</text>
+<path d="M688,187.0 h97.5 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-97.5 z" fill="#b0b0b0"/>
+<text x="795.5" y="198.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">25,163</text>
+<text x="678" y="222.0" font-size="12" fill="#191919" text-anchor="end">Agentgateway</text>
+<path d="M688,211.0 h91.4 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-91.4 z" fill="#b0b0b0"/>
+<text x="789.4" y="222.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">23,641</text>
+<text x="678" y="246.0" font-size="12" fill="#191919" text-anchor="end">Traefik</text>
+<path d="M688,235.0 h79.3 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-79.3 z" fill="#b0b0b0"/>
+<text x="777.3" y="246.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">20,658</text>
+<line x1="688" y1="82" x2="688" y2="254" stroke="#c2c2c2" stroke-width="1"/>
+<text x="538" y="288" font-size="11" fill="#666666">* 1.0% of the requests failed</text>
+<text x="28" y="345" font-size="14" font-weight="600" fill="#191919">Proxy memory</text>
+<text x="28" y="363" font-size="12" fill="#666666">At 256 connections under full load. Lower is better</text>
+<line x1="299.0" y1="383" x2="299.0" y2="555" stroke="#e7e7e7" stroke-width="1"/>
+<text x="299.0" y="570" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100 MiB</text>
+<line x1="420.0" y1="383" x2="420.0" y2="555" stroke="#e7e7e7" stroke-width="1"/>
+<text x="420.0" y="570" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200 MiB</text>
+<text x="178" y="570" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<text x="168" y="403.0" font-size="12" fill="#191919" text-anchor="end">Kgateway</text>
+<path d="M178,392.0 h51.7 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-51.7 z" fill="#b0b0b0"/>
+<text x="239.7" y="403.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">46 MiB</text>
+<text x="168" y="427.0" font-size="12" fill="#191919" text-anchor="end" font-weight="600">Windgap</text>
+<path d="M178,416.0 h52.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-52.9 z" fill="#257de0"/>
+<text x="240.9" y="427.0" font-size="12" fill="#191919" font-weight="600" style="font-variant-numeric: tabular-nums">47 MiB</text>
+<text x="168" y="451.0" font-size="12" fill="#191919" text-anchor="end">Istio</text>
+<path d="M178,440.0 h75.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-75.9 z" fill="#b0b0b0"/>
+<text x="263.9" y="451.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">66 MiB</text>
+<text x="168" y="475.0" font-size="12" fill="#191919" text-anchor="end">Agentgateway</text>
+<path d="M178,464.0 h79.5 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-79.5 z" fill="#b0b0b0"/>
+<text x="267.5" y="475.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">69 MiB</text>
+<text x="168" y="499.0" font-size="12" fill="#191919" text-anchor="end">Envoy Gateway</text>
+<path d="M178,488.0 h81.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-81.9 z" fill="#b0b0b0"/>
+<text x="269.9" y="499.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">71 MiB</text>
+<text x="168" y="523.0" font-size="12" fill="#191919" text-anchor="end">NGINX Gateway Fabric</text>
+<path d="M178,512.0 h90.4 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-90.4 z" fill="#b0b0b0"/>
+<text x="278.4" y="523.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">78 MiB</text>
+<text x="168" y="547.0" font-size="12" fill="#191919" text-anchor="end">Traefik</text>
+<path d="M178,536.0 h227.1 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-227.1 z" fill="#b0b0b0"/>
+<text x="415.1" y="547.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">191 MiB</text>
+<line x1="178" y1="383" x2="178" y2="555" stroke="#c2c2c2" stroke-width="1"/>
+<text x="538" y="345" font-size="14" font-weight="600" fill="#191919">Latency, 99th percentile</text>
+<text x="538" y="363" font-size="12" fill="#666666">At 5,000 requests a second over 64 connections. Lower is better</text>
+<line x1="809.0" y1="383" x2="809.0" y2="555" stroke="#e7e7e7" stroke-width="1"/>
+<text x="809.0" y="570" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0.2 ms</text>
+<line x1="930.0" y1="383" x2="930.0" y2="555" stroke="#e7e7e7" stroke-width="1"/>
+<text x="930.0" y="570" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0.4 ms</text>
+<text x="688" y="570" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<text x="678" y="403.0" font-size="12" fill="#191919" text-anchor="end">NGINX Gateway Fabric</text>
+<path d="M688,392.0 h171.4 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-171.4 z" fill="#b0b0b0"/>
+<text x="869.4" y="403.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">0.29 ms</text>
+<text x="678" y="427.0" font-size="12" fill="#191919" text-anchor="end" font-weight="600">Windgap</text>
+<path d="M688,416.0 h171.4 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-171.4 z" fill="#257de0"/>
+<text x="869.4" y="427.0" font-size="12" fill="#191919" font-weight="600" style="font-variant-numeric: tabular-nums">0.29 ms</text>
+<text x="678" y="451.0" font-size="12" fill="#191919" text-anchor="end">Envoy Gateway</text>
+<path d="M688,440.0 h207.7 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-207.7 z" fill="#b0b0b0"/>
+<text x="905.8" y="451.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">0.35 ms</text>
+<text x="678" y="475.0" font-size="12" fill="#191919" text-anchor="end">Agentgateway</text>
+<path d="M688,464.0 h213.8 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-213.8 z" fill="#b0b0b0"/>
+<text x="911.8" y="475.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">0.36 ms</text>
+<text x="678" y="499.0" font-size="12" fill="#191919" text-anchor="end">Traefik</text>
+<path d="M688,488.0 h213.8 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-213.8 z" fill="#b0b0b0"/>
+<text x="911.8" y="499.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">0.36 ms</text>
+<text x="678" y="523.0" font-size="12" fill="#191919" text-anchor="end">Kgateway</text>
+<path d="M688,512.0 h225.9 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-225.9 z" fill="#b0b0b0"/>
+<text x="923.9" y="523.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">0.38 ms</text>
+<text x="678" y="547.0" font-size="12" fill="#191919" text-anchor="end">Istio</text>
+<path d="M688,536.0 h232.0 a4,4 0 0 1 4,4 v6 a4,4 0 0 1 -4,4 h-232.0 z" fill="#b0b0b0"/>
+<text x="930.0" y="547.0" font-size="12" fill="#191919" style="font-variant-numeric: tabular-nums">0.39 ms</text>
+<line x1="688" y1="383" x2="688" y2="555" stroke="#c2c2c2" stroke-width="1"/>
+</svg>

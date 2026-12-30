@@ -1,0 +1,12 @@
+[package]
+name = "windgap-core"
+description = "Routing snapshot and request matching for Windgap. No proxy framework or Kubernetes dependency."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+http.workspace = true
+regex.workspace = true

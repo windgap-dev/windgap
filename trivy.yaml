@@ -1,0 +1,11 @@
+# The options of every Trivy run, here and in CI: `task scan`.
+severity: [HIGH, CRITICAL]
+exit-code: 1
+ignorefile: .trivyignore.yaml
+scan:
+  scanners: [vuln, secret, misconfig]
+  # The examples are short on purpose and run only in a test cluster.
+  skip-dirs: [target, examples, bench/results, .dev, .bench]
+vulnerability:
+  # A finding without a fix is nothing a change here can close.
+  ignore-unfixed: true

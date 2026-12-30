@@ -1,0 +1,965 @@
+//! The proxy on real sockets: a Pingora server in this process, with
+//! backends and clients on loopback.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+use http::{HeaderName, HeaderValue, StatusCode};
+use pingora::apps::http_app::HttpServer;
+use pingora::server::Server;
+use pingora::services::listening::Service;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use windgap_core::{HeaderModifier, Listener, PathMatch, Redirect, Retry, Route, RouteMatch, RoutingTable, Snapshot};
+
+use crate::access::{AccessLog, Sink};
+use crate::admin::Admin;
+use crate::drain::Lifecycle;
+use crate::gateway::{Gateway, Listener as Bound, Timeouts};
+use crate::tls::CertStore;
+
+/// Longest wait for anything in a test.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// What a busy machine may add to a wait.
+const SLACK: Duration = Duration::from_millis(1500);
+
+fn ms(millis: u64) -> Duration {
+    Duration::from_millis(millis)
+}
+
+/// Whether `took` is `wanted`, give or take what a busy machine adds.
+fn about(took: Duration, wanted: Duration) -> bool {
+    took + ms(50) >= wanted && took <= wanted + SLACK
+}
+
+/// A proxy that runs until the test process ends.
+struct Proxy {
+    /// Gateway port to the local port that stands for it.
+    ports: HashMap<u16, u16>,
+    admin: u16,
+    lifecycle: Arc<Lifecycle>,
+    access: Arc<AccessLog>,
+    logged: Sink,
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+impl Proxy {
+    async fn start(snapshot: Snapshot, timeouts: Timeouts) -> Self {
+        Self::start_with(snapshot, timeouts, 1, crate::READ_BUFFER).await
+    }
+
+    /// A proxy with this many threads, each in a runtime of its own, and
+    /// this read buffer for a client connection.
+    async fn start_with(snapshot: Snapshot, timeouts: Timeouts, threads: usize, read_buffer: usize) -> Self {
+        let mut ports = HashMap::new();
+        let mut listeners = HashMap::new();
+        for listener in &snapshot.listeners {
+            let bind = *ports.entry(listener.port).or_insert_with(free_port);
+            listeners.insert(bind, Bound { gateway_port: listener.port, tls: listener.tls.is_some() });
+        }
+        let admin = free_port();
+        let lifecycle = Arc::new(Lifecycle::default());
+
+        let logged = Sink::default();
+        let access = Arc::new(AccessLog::to(logged.clone()));
+        let (shared, log) = (lifecycle.clone(), access.clone());
+        std::thread::spawn(move || {
+            let mut server = Server::new_with_opt_and_conf(None, crate::server_conf(threads, 1));
+            server.bootstrap();
+            pingora::tls::install_default_crypto_provider();
+            let certs = Arc::new(ArcSwap::from_pointee(CertStore::build(&snapshot, &CertStore::default())));
+            let table = Arc::new(ArcSwap::from_pointee(RoutingTable::compile(&snapshot)));
+            let app = Gateway::new(table, listeners.clone(), shared.clone(), timeouts, log);
+            let shares = crate::runtimes::split(threads, threads);
+            let host = [127, 0, 0, 1].into();
+            let proxies =
+                crate::proxy_services(&server.configuration, &app, host, &listeners, &certs, &shares, read_buffer);
+            for proxy in proxies.expect("the proxy services") {
+                server.add_service(proxy);
+            }
+            let mut probes = Service::new("admin".to_string(), HttpServer::new_app(Admin::new(shared)));
+            probes.add_tcp(&format!("127.0.0.1:{admin}"));
+            server.add_service(probes);
+            server.run_forever();
+        });
+
+        let started = Instant::now();
+        for port in ports.values().chain([&admin]) {
+            while TcpStream::connect(("127.0.0.1", *port)).await.is_err() {
+                assert!(started.elapsed() < PATIENCE, "the proxy did not start");
+                tokio::time::sleep(ms(20)).await;
+            }
+        }
+        Self { ports, admin, lifecycle, access, logged }
+    }
+
+    /// The access log so far, without the time each line starts with.
+    fn access_log(&self) -> Vec<String> {
+        self.access.flush(PATIENCE);
+        self.logged
+            .text()
+            .lines()
+            .map(|line| line.split_once("  ").map_or(line, |(_, rest)| rest).to_string())
+            .collect()
+    }
+
+    /// The local port of the plain HTTP listener.
+    fn http(&self) -> u16 {
+        self.ports[&80]
+    }
+}
+
+/// The limits a Gateway has when nothing sets them.
+fn limits() -> Timeouts {
+    let seconds = |n| Some(Duration::from_secs(n));
+    Timeouts { idle_seconds: 90, client: seconds(60), backend_connect: seconds(5), backend: seconds(60) }
+}
+
+/// A snapshot with one plain HTTP listener.
+fn http(routes: Vec<Route>) -> Snapshot {
+    let routes = routes.into_iter().map(Arc::new).collect();
+    let listener = Listener { name: "http".into(), port: 80, hostname: None, tls: None, routes };
+    Snapshot { version: "test".into(), listeners: vec![listener] }
+}
+
+/// A route for the paths under `path` to one backend with `endpoints`,
+/// which are picked in turn.
+fn route(path: &str, endpoints: &[SocketAddr]) -> Route {
+    Route {
+        name: format!("default/test{path}"),
+        hostnames: vec![],
+        matches: vec![RouteMatch { path: PathMatch::Prefix(path.into()), method: None, headers: vec![] }],
+        request_headers: HeaderModifier::default(),
+        response_headers: HeaderModifier::default(),
+        redirect: None,
+        backends: vec![windgap_core::Backend {
+            name: "backend".into(),
+            weight: 1,
+            resolved: true,
+            endpoints: endpoints.to_vec(),
+        }],
+        timeouts: windgap_core::Timeouts::default(),
+        retry: None,
+    }
+}
+
+fn retry(attempts: u32, codes: &[u16], backoff: Duration) -> Option<Retry> {
+    Some(Retry { codes: codes.to_vec(), attempts, backoff })
+}
+
+/// A request a backend received.
+#[derive(Clone)]
+struct Hit {
+    at: Instant,
+    method: String,
+    path: String,
+    head: String,
+    body: Vec<u8>,
+}
+
+/// What a backend answers.
+struct Reply {
+    status: u16,
+    /// The wait before the answer starts.
+    after: Duration,
+    body: Vec<u8>,
+    /// The body goes out in this many parts, `gap` apart.
+    parts: usize,
+    gap: Duration,
+}
+
+fn reply(status: u16) -> Reply {
+    Reply { status, after: Duration::ZERO, body: b"ok".to_vec(), parts: 1, gap: Duration::ZERO }
+}
+
+type Hits = Arc<Mutex<Vec<Hit>>>;
+/// Gets the number of requests the backend had before this one.
+type Answer = Arc<dyn Fn(usize, &Hit) -> Reply + Send + Sync>;
+
+/// A backend pod. It reads a whole request, then answers and closes.
+struct Upstream {
+    addr: SocketAddr,
+    hits: Hits,
+}
+
+impl Upstream {
+    async fn start(answer: impl Fn(usize, &Hit) -> Reply + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Hits::default();
+        let (seen, answer): (Hits, Answer) = (hits.clone(), Arc::new(answer));
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve(stream, seen.clone(), answer.clone()));
+            }
+        });
+        Self { addr, hits }
+    }
+
+    fn hits(&self) -> Vec<Hit> {
+        self.hits.lock().unwrap().clone()
+    }
+}
+
+async fn serve(mut stream: TcpStream, hits: Hits, answer: Answer) -> std::io::Result<()> {
+    let (head, body) = match read_message(&mut stream).await {
+        Some(message) => message,
+        None => return Ok(()),
+    };
+    let mut words = head.split_whitespace();
+    let (method, path) = (words.next().unwrap_or_default().to_string(), words.next().unwrap_or_default().to_string());
+    let hit = Hit { at: Instant::now(), method, path, head, body };
+    let reply = {
+        let mut hits = hits.lock().unwrap();
+        let reply = answer(hits.len(), &hit);
+        hits.push(hit);
+        reply
+    };
+    tokio::time::sleep(reply.after).await;
+    let head = format!(
+        "HTTP/1.1 {} Test\r\ncontent-length: {}\r\nconnection: close\r\n{BACKEND_HEADERS}\r\n",
+        reply.status,
+        reply.body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    let size = reply.body.len().div_ceil(reply.parts.max(1)).max(1);
+    for (n, part) in reply.body.chunks(size).enumerate() {
+        if n > 0 {
+            tokio::time::sleep(reply.gap).await;
+        }
+        stream.write_all(part).await?;
+    }
+    stream.shutdown().await
+}
+
+/// Headers every answer of a backend has, for routes that change them.
+const BACKEND_HEADERS: &str = "x-from: backend\r\nx-seen: backend\r\nx-internal: yes\r\n";
+
+/// The value of a header in the head of a message.
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(key, value)| key.trim().eq_ignore_ascii_case(name).then_some(value.trim()))
+}
+
+/// Reads the head of a message and its body, which is as long as
+/// `content-length` says or comes in chunks. `None` when the other side
+/// closed first.
+async fn read_message(stream: &mut (impl AsyncRead + Unpin)) -> Option<(String, Vec<u8>)> {
+    let mut raw = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    // The head and where it ends.
+    let mut head: Option<(String, usize)> = None;
+    loop {
+        if head.is_none()
+            && let Some(at) = raw.windows(4).position(|window| window == b"\r\n\r\n")
+        {
+            head = Some((String::from_utf8_lossy(&raw[..at + 4]).into_owned(), at + 4));
+        }
+        if let Some((head, start)) = &head {
+            let chunked = header(head, "transfer-encoding").is_some_and(|value| value.eq_ignore_ascii_case("chunked"));
+            let body = if chunked {
+                dechunk(&raw[*start..])
+            } else {
+                let length = header(head, "content-length").and_then(|value| value.parse().ok()).unwrap_or(0);
+                raw.get(*start..*start + length).map(<[u8]>::to_vec)
+            };
+            if let Some(body) = body {
+                return Some((head.clone(), body));
+            }
+        }
+        match stream.read(&mut chunk).await {
+            Ok(n) if n > 0 => raw.extend_from_slice(&chunk[..n]),
+            _ => return None,
+        }
+    }
+}
+
+/// The body of a chunked message, once all of it is there.
+fn dechunk(mut raw: &[u8]) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let line = raw.windows(2).position(|window| window == b"\r\n")?;
+        let size = usize::from_str_radix(std::str::from_utf8(&raw[..line]).ok()?.trim(), 16).ok()?;
+        raw = &raw[line + 2..];
+        if size == 0 {
+            return raw.starts_with(b"\r\n").then_some(body);
+        }
+        body.extend_from_slice(raw.get(..size)?);
+        raw = raw.get(size + 2..)?;
+    }
+}
+
+/// An address nothing listens on, so connections to it are refused.
+fn refusing() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], free_port()))
+}
+
+/// An address that takes no connection: its queue of waiting ones is full,
+/// so a new one gets no answer. Holds for as long as the value lives.
+struct Unanswering {
+    addr: SocketAddr,
+    _listener: TcpListener,
+    _waiting: Vec<TcpStream>,
+}
+
+impl Unanswering {
+    async fn start() -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut waiting = Vec::new();
+        // Nothing accepts them, so they pile up until the queue is full.
+        while let Ok(connected) = tokio::time::timeout(ms(500), TcpStream::connect(addr)).await {
+            waiting.push(connected.expect("a connection until the queue is full"));
+            assert!(waiting.len() < 64, "the queue never filled");
+        }
+        Self { addr, _listener: listener, _waiting: waiting }
+    }
+}
+
+/// A certificate for `secure.test` and a client that trusts it and no other.
+/// `protocols` is what the client offers in the handshake.
+struct Secure {
+    tls: windgap_core::Tls,
+    trusted: rustls::RootCertStore,
+}
+
+impl Secure {
+    fn new() -> Self {
+        let made = rcgen::generate_simple_self_signed(vec!["secure.test".to_string()]).expect("a certificate");
+        let mut trusted = rustls::RootCertStore::empty();
+        trusted.add(made.cert.der().clone()).unwrap();
+        let tls = windgap_core::Tls {
+            certificate: made.cert.pem().into(),
+            private_key: made.signing_key.serialize_pem().into(),
+        };
+        Self { tls, trusted }
+    }
+
+    /// An HTTPS listener for `secure.test` with this certificate.
+    fn listener(&self, routes: Vec<Route>) -> Snapshot {
+        let listener = Listener {
+            name: "https".into(),
+            port: 443,
+            hostname: Some("secure.test".into()),
+            tls: Some(self.tls.clone()),
+            routes: routes.into_iter().map(Arc::new).collect(),
+        };
+        Snapshot { version: "test".into(), listeners: vec![listener] }
+    }
+
+    /// Connects to the proxy's HTTPS port as `name`.
+    async fn connect(
+        &self,
+        proxy: &Proxy,
+        name: &'static str,
+        protocols: &[&[u8]],
+    ) -> std::io::Result<TlsStream<TcpStream>> {
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("the proxy installed one").clone();
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(self.trusted.clone())
+            .with_no_client_auth();
+        config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
+        let stream = TcpStream::connect(("127.0.0.1", proxy.ports[&443])).await.unwrap();
+        TlsConnector::from(Arc::new(config)).connect(name.try_into().unwrap(), stream).await
+    }
+}
+
+/// What a client got.
+struct Got {
+    /// 0 when the proxy closed without an answer.
+    status: u16,
+    head: String,
+    body: Vec<u8>,
+    took: Duration,
+}
+
+impl Got {
+    fn header(&self, name: &str) -> Option<&str> {
+        header(&self.head, name)
+    }
+
+    /// Whether the whole body the head announced arrived.
+    fn whole(&self) -> bool {
+        self.header("content-length").and_then(|value| value.parse::<usize>().ok()) == Some(self.body.len())
+    }
+}
+
+fn request(method: &str, path: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+    let head =
+        format!("{method} {path} HTTP/1.1\r\nhost: test.local\r\n{headers}content-length: {}\r\n\r\n", body.len());
+    [head.as_bytes(), body].concat()
+}
+
+/// Sends bytes on a new connection and reads until the proxy closes it.
+async fn exchange(port: u16, raw: &[u8]) -> Got {
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.expect("a connection to the proxy");
+    stream.write_all(raw).await.expect("sending the request");
+    read_to_close(&mut stream, started).await
+}
+
+async fn read_to_close(stream: &mut (impl AsyncRead + Unpin), started: Instant) -> Got {
+    let mut raw = Vec::new();
+    // A reset after the answer still leaves the answer in `raw`.
+    let read = tokio::time::timeout(PATIENCE, stream.read_to_end(&mut raw)).await;
+    assert!(read.is_ok(), "the proxy kept the connection open");
+    let took = started.elapsed();
+    let end = raw.windows(4).position(|window| window == b"\r\n\r\n").map_or(raw.len(), |at| at + 4);
+    let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+    let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0);
+    Got { status, head, body: raw[end..].to_vec(), took }
+}
+
+/// One request that asks the proxy to close the connection after it.
+async fn send(port: u16, method: &str, path: &str, body: &[u8]) -> Got {
+    exchange(port, &request(method, path, "connection: close\r\n", body)).await
+}
+
+async fn get(port: u16, path: &str) -> Got {
+    send(port, "GET", path, b"").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_are_routed_or_answered_by_the_proxy() {
+    let backend = Upstream::start(|_, _| Reply { body: b"from the backend".to_vec(), ..reply(200) }).await;
+    let mut app = route("/app", &[backend.addr]);
+    app.request_headers = HeaderModifier {
+        set: vec![(HeaderName::from_static("x-set"), HeaderValue::from_static("by-the-route"))],
+        add: vec![(HeaderName::from_static("x-list"), HeaderValue::from_static("added"))],
+        remove: vec![HeaderName::from_static("x-secret")],
+    };
+    app.response_headers = HeaderModifier {
+        set: vec![(HeaderName::from_static("x-from"), HeaderValue::from_static("the-route"))],
+        add: vec![(HeaderName::from_static("x-seen"), HeaderValue::from_static("the-route"))],
+        remove: vec![HeaderName::from_static("x-internal")],
+    };
+    let mut unresolved = route("/unresolved", &[]);
+    unresolved.backends[0].resolved = false;
+    let mut moved = route("/moved", &[]);
+    moved.backends.clear();
+    moved.redirect = Some(Redirect {
+        scheme: Some("https".into()),
+        hostname: None,
+        port: None,
+        status: StatusCode::MOVED_PERMANENTLY,
+    });
+    let plain = route("/plain", &[backend.addr]);
+    let proxy = Proxy::start(http(vec![app, plain, route("/empty", &[]), unresolved, moved]), limits()).await;
+
+    let headers = "connection: close\r\nx-set: by-the-client\r\nx-list: sent\r\nx-secret: hidden\r\n";
+    let got = exchange(proxy.http(), &request("POST", "/app/one?x=1", headers, b"hello")).await;
+    assert_eq!((got.status, got.body.as_slice()), (200, b"from the backend".as_slice()));
+    let hits = backend.hits();
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].method.as_str(), hits[0].path.as_str()), ("POST", "/app/one?x=1"));
+    assert_eq!(hits[0].body, b"hello");
+    assert_eq!(header(&hits[0].head, "x-set"), Some("by-the-route"));
+    assert!(header(&hits[0].head, "x-secret").is_none());
+    let list: Vec<&str> = hits[0].head.lines().filter(|line| line.to_ascii_lowercase().starts_with("x-list")).collect();
+    assert_eq!(list.len(), 2, "{list:?}");
+    // The route changes the answer's headers too.
+    assert_eq!(got.header("x-from"), Some("the-route"));
+    assert!(got.header("x-internal").is_none());
+    let seen: Vec<&str> = got.head.lines().filter(|line| line.to_ascii_lowercase().starts_with("x-seen")).collect();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+
+    assert_eq!(get(proxy.http(), "/no-route").await.status, 404);
+    assert_eq!(get(proxy.http(), "/empty").await.status, 503);
+    assert_eq!(get(proxy.http(), "/unresolved").await.status, 500);
+    let moved = get(proxy.http(), "/moved/x?y=1").await;
+    assert_eq!((moved.status, moved.header("location")), (301, Some("https://test.local/moved/x?y=1")));
+    assert_eq!(backend.hits().len(), 1);
+    // A route that changes no header leaves the answer as the backend sent it.
+    assert_eq!(get(proxy.http(), "/plain").await.header("x-from"), Some("backend"));
+
+    let upstream = backend.addr;
+    assert_eq!(
+        proxy.access_log(),
+        [
+            format!(
+                "INFO access: method=POST path=\"/app/one\" status=200 route=\"default/test/app\" upstream={upstream} tries=1"
+            ),
+            "INFO access: method=GET path=\"/no-route\" status=404 route=\"\" tries=0".to_string(),
+            "INFO access: method=GET path=\"/empty\" status=503 route=\"default/test/empty\" tries=0".to_string(),
+            "INFO access: method=GET path=\"/unresolved\" status=500 route=\"default/test/unresolved\" tries=0"
+                .to_string(),
+            "INFO access: method=GET path=\"/moved/x\" status=301 route=\"default/test/moved\" tries=0".to_string(),
+            format!(
+                "INFO access: method=GET path=\"/plain\" status=200 route=\"default/test/plain\" upstream={upstream} tries=1"
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_longer_than_the_routes_timeout_gets_504() {
+    let slow =
+        |_: usize, hit: &Hit| Reply { after: if hit.path.contains("slow") { ms(3000) } else { ms(0) }, ..reply(200) };
+    let backend = Upstream::start(slow).await;
+    let mut limited = route("/", &[backend.addr]);
+    limited.timeouts.request = Some(ms(400));
+    let proxy = Proxy::start(http(vec![limited]), limits()).await;
+
+    assert_eq!(get(proxy.http(), "/quick").await.status, 200);
+    let got = get(proxy.http(), "/slow").await;
+    assert_eq!(got.status, 504);
+    assert!(about(got.took, ms(400)), "{:?}", got.took);
+    // No retry stanza: one try.
+    assert_eq!(backend.hits().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_try_is_made_again_only_for_a_safe_method() {
+    let backend = Upstream::start(|_, _| Reply { after: ms(3000), ..reply(200) }).await;
+    let mut tried = route("/", &[backend.addr]);
+    tried.timeouts.backend_request = Some(ms(300));
+    tried.retry = retry(2, &[], ms(20));
+    let proxy = Proxy::start(http(vec![tried]), limits()).await;
+
+    let got = get(proxy.http(), "/read").await;
+    assert_eq!(got.status, 504);
+    assert!(got.took >= ms(900), "three tries of 300 ms: {:?}", got.took);
+    assert_eq!(backend.hits().len(), 3);
+
+    // The backend may have acted on it already.
+    let got = send(proxy.http(), "POST", "/write", b"x=1").await;
+    assert_eq!(got.status, 504);
+    assert!(about(got.took, ms(300)), "{:?}", got.took);
+    assert_eq!(backend.hits().iter().filter(|hit| hit.method == "POST").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_timeout_covers_every_try() {
+    let backend = Upstream::start(|_, _| Reply { after: ms(3000), ..reply(200) }).await;
+    let mut tried = route("/", &[backend.addr]);
+    tried.timeouts.request = Some(ms(700));
+    tried.timeouts.backend_request = Some(ms(300));
+    tried.retry = retry(10, &[], ms(10));
+    let proxy = Proxy::start(http(vec![tried]), limits()).await;
+
+    let got = get(proxy.http(), "/").await;
+    assert_eq!(got.status, 504);
+    assert!(about(got.took, ms(700)), "{:?}", got.took);
+    // Two whole tries and the start of a third, not the eleven the route allows.
+    let tries = backend.hits().len();
+    assert!((2..=3).contains(&tries), "{tries} tries");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_connection_is_tried_again_for_any_method() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let (refused, also_refused) = (refusing(), refusing());
+    let mut tried = route("/tried", &[refused, backend.addr]);
+    tried.retry = retry(1, &[], ms(10));
+    let mut nowhere = route("/nowhere", &[refused, also_refused]);
+    nowhere.retry = retry(3, &[], ms(10));
+    let once = route("/once", &[refused, backend.addr]);
+    let proxy = Proxy::start(http(vec![tried, nowhere, once]), limits()).await;
+
+    // The first pick of a route is its first endpoint.
+    let got = send(proxy.http(), "POST", "/tried", b"x=1").await;
+    assert_eq!(got.status, 200);
+    let hits = backend.hits();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].body, b"x=1");
+
+    assert_eq!(send(proxy.http(), "POST", "/nowhere", b"x=1").await.status, 502);
+    // Without a retry stanza the first failure is the answer.
+    assert_eq!(get(proxy.http(), "/once").await.status, 502);
+    assert_eq!(backend.hits().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listed_status_is_tried_again_with_the_same_body() {
+    // The first request to reach either pod fails.
+    let seen = Arc::new(AtomicUsize::new(0));
+    let flaky = |seen: Arc<AtomicUsize>| {
+        move |_: usize, _: &Hit| reply(if seen.fetch_add(1, Ordering::Relaxed) == 0 { 503 } else { 200 })
+    };
+    let (one, two) = (Upstream::start(flaky(seen.clone())).await, Upstream::start(flaky(seen)).await);
+    let down = Upstream::start(|n, _| Reply { body: format!("try {n}").into_bytes(), ..reply(503) }).await;
+    let broken = Upstream::start(|_, _| reply(500)).await;
+
+    let mut tried = route("/tried", &[one.addr, two.addr]);
+    tried.retry = retry(2, &[503], ms(10));
+    let mut given_up = route("/down", &[down.addr]);
+    given_up.retry = retry(2, &[503], ms(10));
+    let mut other_status = route("/broken", &[broken.addr]);
+    other_status.retry = retry(2, &[503], ms(10));
+    let plain = route("/plain", &[down.addr]);
+    let proxy = Proxy::start(http(vec![tried, given_up, other_status, plain]), limits()).await;
+
+    let body = vec![b'a'; 10 * 1024];
+    let got = send(proxy.http(), "POST", "/tried", &body).await;
+    assert_eq!(got.status, 200);
+    // The new try went to the other pod, with the whole body.
+    assert_eq!((one.hits().len(), two.hits().len()), (1, 1));
+    assert!(one.hits()[0].body == body && two.hits()[0].body == body);
+
+    // Out of tries: the client gets the last answer.
+    let got = get(proxy.http(), "/down").await;
+    assert_eq!((got.status, got.body.as_slice()), (503, b"try 2".as_slice()));
+    assert_eq!(down.hits().len(), 3);
+
+    // A status the route does not name, and a route with no retry stanza.
+    assert_eq!(get(proxy.http(), "/broken").await.status, 500);
+    assert_eq!(broken.hits().len(), 1);
+    assert_eq!(get(proxy.http(), "/plain").await.status, 503);
+    assert_eq!(down.hits().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_too_large_to_keep_is_not_sent_again() {
+    let backend = Upstream::start(|_, _| reply(503)).await;
+    let mut tried = route("/", &[backend.addr]);
+    tried.retry = retry(3, &[503], ms(10));
+    let proxy = Proxy::start(http(vec![tried]), limits()).await;
+
+    // Pingora keeps the first 64 KB of a body to send it again.
+    let small = vec![b'a'; 60 * 1024];
+    assert_eq!(send(proxy.http(), "POST", "/small", &small).await.status, 503);
+    let hits = backend.hits();
+    assert_eq!(hits.len(), 4);
+    assert!(hits.iter().all(|hit| hit.body == small));
+
+    let large = vec![b'a'; 100 * 1024];
+    assert_eq!(send(proxy.http(), "POST", "/large", &large).await.status, 503);
+    let hits = backend.hits();
+    assert_eq!(hits.len(), 5, "one try for the large body");
+    assert!(hits[4].body == large);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wait_between_tries_doubles_up_to_ten_times_the_first() {
+    let backend = Upstream::start(|_, _| reply(503)).await;
+    let mut tried = route("/", &[backend.addr]);
+    tried.retry = retry(6, &[503], ms(50));
+    let proxy = Proxy::start(http(vec![tried]), limits()).await;
+
+    assert_eq!(get(proxy.http(), "/").await.status, 503);
+    let hits = backend.hits();
+    assert_eq!(hits.len(), 7);
+    let waits: Vec<Duration> = hits.windows(2).map(|pair| pair[1].at - pair[0].at).collect();
+    // Each wait is spread between half of its length and all of it.
+    for (wait, full) in waits.iter().zip([50, 100, 200, 400, 500, 500]) {
+        assert!(*wait >= ms(full / 2) && *wait <= ms(full + 250), "waited {waits:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gateways_limits_hold_without_route_timeouts() {
+    let slow =
+        |_: usize, hit: &Hit| Reply { after: if hit.path.contains("slow") { ms(3000) } else { ms(0) }, ..reply(200) };
+    let backend = Upstream::start(slow).await;
+    let mut patient = route("/patient", &[backend.addr]);
+    patient.timeouts.backend_request = Some(ms(10_000));
+    let timeouts =
+        Timeouts { idle_seconds: 1, client: Some(ms(400)), backend_connect: Some(ms(400)), backend: Some(ms(800)) };
+    let proxy = Proxy::start(http(vec![patient, route("/", &[backend.addr])]), timeouts).await;
+
+    // A backend that says nothing.
+    let got = get(proxy.http(), "/slow").await;
+    assert_eq!(got.status, 504);
+    assert!(about(got.took, ms(800)), "{:?}", got.took);
+    // The shorter of the route's limit and the Gateway's wins.
+    let got = get(proxy.http(), "/patient/slow").await;
+    assert_eq!(got.status, 504);
+    assert!(about(got.took, ms(800)), "{:?}", got.took);
+
+    // A client that stops in the middle of its body, before the backend's
+    // time to answer is over.
+    let stalled = b"POST /upload HTTP/1.1\r\nhost: test.local\r\ncontent-length: 10\r\n\r\nab";
+    let got = exchange(proxy.http(), stalled).await;
+    assert_eq!(got.status, 408);
+    assert!(about(got.took, ms(400)), "{:?}", got.took);
+
+    // A connection with no request on it is closed after the idle time.
+    let mut stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
+    stream.write_all(&request("GET", "/quick", "", b"")).await.unwrap();
+    let (head, _) = read_message(&mut stream).await.expect("an answer");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let idle = Instant::now();
+    let closed = tokio::time::timeout(PATIENCE, stream.read(&mut [0u8; 16])).await.expect("the proxy to close");
+    assert!(matches!(closed, Ok(0) | Err(_)));
+    assert!(about(idle.elapsed(), ms(1000)), "{:?}", idle.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_outlives_the_timeout_is_cut() {
+    // Ten parts, 150 ms apart.
+    let dripping = |_: usize, _: &Hit| Reply { body: vec![b'a'; 1000], parts: 10, gap: ms(150), ..reply(200) };
+    let backend = Upstream::start(dripping).await;
+    let mut limited = route("/limited", &[backend.addr]);
+    limited.timeouts.request = Some(ms(500));
+    let proxy = Proxy::start(http(vec![limited, route("/", &[backend.addr])]), limits()).await;
+
+    let got = get(proxy.http(), "/whole").await;
+    assert!(got.status == 200 && got.whole());
+
+    let got = get(proxy.http(), "/limited").await;
+    assert_eq!(got.status, 200);
+    assert!(!got.whole() && !got.body.is_empty(), "{} bytes", got.body.len());
+    assert!(about(got.took, ms(500)), "{:?}", got.took);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_probes_and_the_connections_follow_the_proxys_state() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let proxy = Proxy::start(http(vec![route("/", &[backend.addr])]), limits()).await;
+    let probe = |path: &'static str| async move { get(proxy.admin, path).await.status };
+    // One request on a connection the client would keep.
+    let kept = || async {
+        let mut stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
+        stream.write_all(&request("GET", "/", "", b"")).await.unwrap();
+        read_message(&mut stream).await.expect("an answer").0
+    };
+
+    assert_eq!((probe("/healthz").await, probe("/readyz").await, probe("/other").await), (200, 503, 404));
+    proxy.lifecycle.set_configured();
+    assert_eq!(probe("/readyz").await, 200);
+    let head = kept().await;
+    assert!(head.starts_with("HTTP/1.1 200") && header(&head, "connection") != Some("close"), "{head}");
+
+    // Shutting down: not ready, still serving, and asking clients to leave.
+    proxy.lifecycle.start_draining();
+    assert_eq!((probe("/healthz").await, probe("/readyz").await), (200, 503));
+    let head = kept().await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(header(&head, "connection").map(str::to_ascii_lowercase).as_deref(), Some("close"), "{head}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_https_listener_answers_with_the_gateways_certificate() {
+    let backend = Upstream::start(|_, _| Reply { body: b"over tls".to_vec(), ..reply(200) }).await;
+    let secure = Secure::new();
+    let proxy = Proxy::start(secure.listener(vec![route("/", &[backend.addr])]), limits()).await;
+
+    let started = Instant::now();
+    let mut stream = secure.connect(&proxy, "secure.test", &[]).await.expect("a handshake");
+    stream.write_all(&request("GET", "/", "connection: close\r\n", b"")).await.unwrap();
+    let got = read_to_close(&mut stream, started).await;
+    assert_eq!((got.status, got.body.as_slice()), (200, b"over tls".as_slice()));
+    assert!(header(&backend.hits()[0].head, "host").is_some());
+
+    // No listener serves this name.
+    assert!(secure.connect(&proxy, "other.test", &[]).await.is_err());
+}
+
+/// The sockets that listen on a loopback port.
+#[cfg(target_os = "linux")]
+fn listening(port: u16) -> usize {
+    let local = format!("0100007F:{port:04X}");
+    let sockets = std::fs::read_to_string("/proc/self/net/tcp").expect("the kernel's list of sockets");
+    let listens = |line: &&str| {
+        let mut fields = line.split_whitespace().skip(1);
+        fields.next() == Some(local.as_str()) && fields.nth(1) == Some("0A")
+    };
+    sockets.lines().filter(listens).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_runtime_answers_on_the_gateways_ports() {
+    const RUNTIMES: usize = 4;
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let secure = Secure::new();
+    let mut snapshot = secure.listener(vec![route("/", &[backend.addr])]);
+    snapshot.listeners.extend(http(vec![route("/", &[backend.addr])]).listeners);
+    let proxy = Proxy::start_with(snapshot, limits(), RUNTIMES, crate::READ_BUFFER).await;
+
+    #[cfg(target_os = "linux")]
+    for port in proxy.ports.values() {
+        let started = Instant::now();
+        while listening(*port) != RUNTIMES {
+            assert!(started.elapsed() < PATIENCE, "{} sockets listen on port {port}", listening(*port));
+            tokio::time::sleep(ms(20)).await;
+        }
+    }
+
+    // More connections at a time than there are runtimes.
+    let plain: Vec<_> = (0..16).map(|_| tokio::spawn(get(proxy.http(), "/"))).collect();
+    for answer in plain {
+        assert_eq!(answer.await.unwrap().status, 200);
+    }
+    for _ in 0..16 {
+        let started = Instant::now();
+        let mut stream = secure.connect(&proxy, "secure.test", &[]).await.expect("a handshake");
+        stream.write_all(&request("GET", "/", "connection: close\r\n", b"")).await.unwrap();
+        assert_eq!(read_to_close(&mut stream, started).await.status, 200);
+    }
+    assert_eq!(backend.hits().len(), 32);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_larger_than_the_read_buffer_arrives_whole() {
+    // The default, the smallest the proxy takes, and Pingora's default.
+    for read_buffer in [crate::READ_BUFFER, *crate::READ_BUFFERS.start(), 64 * 1024] {
+        a_large_request_arrives_whole(read_buffer).await;
+    }
+}
+
+/// A header of 32 KiB and a body of 320 KiB, over HTTP and over TLS.
+async fn a_large_request_arrives_whole(read_buffer: usize) {
+    let backend = Upstream::start(|_, hit| Reply { body: hit.body.clone(), ..reply(200) }).await;
+    let secure = Secure::new();
+    let mut snapshot = secure.listener(vec![route("/", &[backend.addr])]);
+    snapshot.listeners.extend(http(vec![route("/", &[backend.addr])]).listeners);
+    let proxy = Proxy::start_with(snapshot, limits(), 1, read_buffer).await;
+
+    let long = "a".repeat(2 * crate::READ_BUFFER);
+    let headers = format!("connection: close\r\nx-long: {long}\r\n");
+    let body: Vec<u8> = (0..20 * crate::READ_BUFFER).map(|at| (at % 251) as u8).collect();
+    let raw = request("POST", "/", &headers, &body);
+
+    let plain = exchange(proxy.http(), &raw).await;
+    assert_eq!(plain.status, 200, "read buffer {read_buffer}");
+    assert!(plain.body == body, "the body came back whole, read buffer {read_buffer}");
+
+    let started = Instant::now();
+    let mut stream = secure.connect(&proxy, "secure.test", &[]).await.expect("a handshake");
+    stream.write_all(&raw).await.unwrap();
+    // Without it the end of a large request can stay in the client's TLS buffer.
+    stream.flush().await.unwrap();
+    let tls = read_to_close(&mut stream, started).await;
+    assert_eq!(tls.status, 200, "read buffer {read_buffer}");
+    assert!(tls.body == body, "the body came back whole over TLS, read buffer {read_buffer}");
+
+    let hits = backend.hits();
+    assert_eq!(hits.len(), 2);
+    for hit in &hits {
+        assert_eq!(header(&hit.head, "x-long"), Some(long.as_str()));
+        assert!(hit.body == body);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_requests_share_a_connection_and_are_tried_again() {
+    // The first request to reach the pod fails.
+    let backend =
+        Upstream::start(|n, hit| Reply { body: hit.body.clone(), ..reply(if n == 0 { 503 } else { 200 }) }).await;
+    let mut tried = route("/", &[backend.addr]);
+    tried.hostnames = vec!["secure.test".into()];
+    tried.retry = retry(1, &[503], ms(10));
+    let secure = Secure::new();
+    let proxy = Proxy::start(secure.listener(vec![tried]), limits()).await;
+
+    let stream = secure.connect(&proxy, "secure.test", &[b"h2", b"http/1.1"]).await.expect("a handshake");
+    assert_eq!(stream.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+    let (client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
+    tokio::spawn(connection);
+
+    let post = |path: &'static str, body: &'static [u8]| {
+        let mut client = client.clone();
+        async move {
+            let uri = format!("https://secure.test{path}");
+            let head = http::Request::builder().method("POST").uri(uri).body(()).unwrap();
+            let (answer, mut sending) = client.send_request(head, false).unwrap();
+            sending.send_data(bytes::Bytes::from_static(body), true).unwrap();
+            let answer = answer.await.expect("an answer");
+            let (status, mut receiving) = (answer.status().as_u16(), answer.into_body());
+            let mut received = Vec::new();
+            while let Some(part) = receiving.data().await {
+                let part = part.expect("the body");
+                receiving.flow_control().release_capacity(part.len()).unwrap();
+                received.extend_from_slice(&part);
+            }
+            (status, received)
+        }
+    };
+
+    // Two at once on the one connection. The route is found by `:authority`.
+    let (first, second) = tokio::join!(post("/one", b"first body"), post("/two", b"second body"));
+    assert_eq!(first, (200, b"first body".to_vec()));
+    assert_eq!(second, (200, b"second body".to_vec()));
+    // Three requests reached the pod: one of the two was sent again, whole.
+    let hits = backend.hits();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].body, if hits[0].path == "/one" { b"first body".as_slice() } else { b"second body" });
+    assert_eq!(hits.iter().filter(|hit| hit.path == hits[0].path).count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_websocket_lives_while_data_moves() {
+    // Answers an upgrade and sends back what it gets.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (head, _) = read_message(&mut stream).await?;
+                assert!(
+                    header(&head, "upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket")),
+                    "{head}"
+                );
+                let switch = "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n";
+                stream.write_all(switch.as_bytes()).await.ok()?;
+                let (mut reading, mut writing) = stream.split();
+                tokio::io::copy(&mut reading, &mut writing).await.ok()
+            });
+        }
+    });
+    let timeouts = Timeouts { client: Some(ms(600)), backend: Some(ms(600)), ..limits() };
+    let proxy = Proxy::start(http(vec![route("/", &[backend])]), timeouts).await;
+
+    let mut stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
+    let upgrade = "GET /chat HTTP/1.1\r\nhost: test.local\r\nconnection: Upgrade\r\nupgrade: websocket\r\n\
+                   sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    stream.write_all(upgrade.as_bytes()).await.unwrap();
+    let (head, _) = read_message(&mut stream).await.expect("an answer");
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+    // Longer than both limits in total, never silent for as long as one.
+    let opened = Instant::now();
+    for n in 0..8 {
+        let sent = format!("message {n}");
+        stream.write_all(sent.as_bytes()).await.unwrap();
+        let mut received = vec![0u8; sent.len()];
+        tokio::time::timeout(PATIENCE, stream.read_exact(&mut received))
+            .await
+            .expect("an echo")
+            .expect("an open socket");
+        assert_eq!(received, sent.as_bytes());
+        tokio::time::sleep(ms(200)).await;
+    }
+    assert!(opened.elapsed() > ms(1500));
+
+    // Silent: closed when the limit is over.
+    let silent = Instant::now();
+    let closed = tokio::time::timeout(PATIENCE, stream.read(&mut [0u8; 16])).await.expect("the proxy to close");
+    assert!(matches!(closed, Ok(0) | Err(_)));
+    assert!(silent.elapsed() <= ms(600) + SLACK, "{:?}", silent.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backend_that_does_not_take_the_connection_gets_504_or_another_try() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let silent = Unanswering::start().await;
+    let mut tried = route("/tried", &[silent.addr, backend.addr]);
+    tried.retry = retry(1, &[], ms(10));
+    let timeouts = Timeouts { backend_connect: Some(ms(400)), ..limits() };
+    let proxy = Proxy::start(http(vec![tried, route("/", &[silent.addr])]), timeouts).await;
+
+    let got = get(proxy.http(), "/").await;
+    assert_eq!(got.status, 504);
+    assert!(about(got.took, ms(400)), "{:?}", got.took);
+
+    // Nothing reached a backend, so any method goes to the next pod.
+    let got = send(proxy.http(), "POST", "/tried", b"x=1").await;
+    assert_eq!(got.status, 200);
+    assert!(about(got.took, ms(400)), "{:?}", got.took);
+    assert_eq!(backend.hits().len(), 1);
+}

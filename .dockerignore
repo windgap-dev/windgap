@@ -1,0 +1,11 @@
+target
+.dev
+.git
+.github
+.vscode
+deploy/helm
+examples
+test
+*.md
+.bench
+bench/results

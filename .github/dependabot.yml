@@ -1,0 +1,49 @@
+# Keeps the crates, the Go modules of the conformance suite, the pinned
+# actions and the base images current. Security updates do not wait for the
+# schedule or the cooldown: turn them on in the repository settings.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # A version that is a few days old has had time to be looked at.
+    cooldown:
+      default-days: 7
+    groups:
+      rust:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  # The toolchain in rust-toolchain.toml. The Dockerfiles carry the same
+  # version in their `rust` image: merge the two updates together.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: gomod
+    directory: /test/conformance
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories: [/deploy, /bench, /test/conformance]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
