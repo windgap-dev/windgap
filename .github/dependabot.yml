@@ -1,6 +1,7 @@
 # Keeps the crates, the Go modules of the conformance suite, the pinned
 # actions and the base images current. Security updates do not wait for the
 # schedule or the cooldown: turn them on in the repository settings.
+# The prefix gives its pull requests a title that follows CONTRIBUTING.md.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -10,6 +11,8 @@ updates:
     # A version that is a few days old has had time to be looked at.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: chore(deps)
     groups:
       rust:
         patterns: ["*"]
@@ -22,12 +25,16 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: chore(deps)
   - package-ecosystem: gomod
     directory: /test/conformance
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: chore(deps)
     groups:
       go:
         patterns: ["*"]
@@ -38,6 +45,8 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: chore(deps)
     groups:
       actions:
         patterns: ["*"]
@@ -47,3 +56,5 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: chore(deps)

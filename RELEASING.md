@@ -47,7 +47,7 @@ Versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`. 
 Rules that go with the table:
 
 - **Before `1.0.0`, a breaking change raises MINOR.** `0.4.2` → `0.5.0` may break; `0.4.2` → `0.4.3` never does. The changelog lists every breaking change with the steps to upgrade.
-- **The labels of the merged pull requests decide.** A `breaking` label since the last release means MAJOR (MINOR before `1.0.0`), a `feature` label means MINOR, anything else PATCH.
+- **The labels of the merged pull requests decide.** A `breaking` label since the last release means MAJOR (MINOR before `1.0.0`), a `feature` label means MINOR, anything else PATCH. The labels come from the titles: `!` gives `breaking` and `feat` gives `feature`, as [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) describes.
 - **A deprecation comes one MINOR before the removal**, and the removal is a MAJOR.
 - **A new controller works with the proxies of the release before it.** An upgrade replaces the controller first and rolls the proxies after, so a change to the config stream between them must keep that order working. A change that cannot is a breaking change.
 - **A release candidate is `1.5.0-rc.1`.** Use one before a MINOR or MAJOR that deserves a trial. It is published like a release and marked as a pre-release.
@@ -63,7 +63,7 @@ Only the latest release gets fixes, as [SECURITY.md](SECURITY.md) says.
 ## How to release
 
 1. **Check `main`.** The `CI` and `Security` workflows are green on the commit to release.
-2. **Set the version** on a branch, and open a pull request named `Release 1.4.2`:
+2. **Set the version** on the branch `release/1.4.2`, and open a pull request named `chore(release): 1.4.2`:
 
    ```sh
    task version:set -- 1.4.2
@@ -122,14 +122,24 @@ Security, under Settings > Advanced Security:
 A ruleset for the default branch:
 
 - Restrict deletions and block force pushes
-- Require a pull request before merging, with conversations resolved. Add a required approval once there is a second maintainer
-- Require these status checks: `check (ubuntu-24.04)`, `check (ubuntu-24.04-arm)`, `workflows`, `cluster`, `dependencies` and `scan`
+- Require a pull request before merging, with one approval and conversations resolved. The repository admins are on the bypass list, so that a single maintainer can merge their own pull request
+- Require these status checks: `check (ubuntu-24.04)`, `check (ubuntu-24.04-arm)`, `workflows`, `cluster`, `dependencies`, `scan` and `pull request`
 - Require linear history and signed commits
+
+A ruleset for the names of branches:
+
+- Restrict creations for every branch except `main`, the types of [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) (`feat/*`, `fix/*` and the others), `release/*`, and the branches that Dependabot (`dependabot/**/*`) and the Revert button (`revert-*`, `revert-*/**/*`) create
+- Nobody on the bypass list
 
 A ruleset for the tags `v*`:
 
 - Restrict creations, with the repository admins on the bypass list, so only they can start a release
 - Restrict updates and deletions, with nobody on the bypass list
+
+Pull requests, under Settings > General:
+
+- Allow squash merging only, with the pull request title as the commit message and no description
+- Delete head branches automatically
 
 Actions, under Settings > Actions > General:
 
@@ -143,4 +153,4 @@ After the first release:
 - **Packages:** make the four packages public (two images, two charts) and check that each one is linked to this repository.
 - **Immutable releases: on**, so the assets and the tag of a published release cannot change.
 
-Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label of Dependabot.
+Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label of Dependabot. The `Label` workflow sets them from the title of a pull request.
