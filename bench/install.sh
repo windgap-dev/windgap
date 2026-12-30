@@ -29,7 +29,7 @@ base() {
   kubectl apply -f "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml"
   kubectl -n metallb-system rollout status deployment/controller --timeout=180s
   local subnet prefix
-  subnet=$(docker network inspect "k3d-${CLUSTER}" -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -m1 '\.')
+  subnet=$(docker network inspect "k3d-${CLUSTER}" -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | awk '/\./ && !found { print; found = 1 }')
   prefix=$(echo "$subnet" | cut -d. -f1-2)
   until kubectl apply -f - <<YAML
 apiVersion: metallb.io/v1beta1
