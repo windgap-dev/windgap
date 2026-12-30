@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Builds both images from one compile: `--target controller` and `--target proxy`.
 
-FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS tools
+FROM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS tools
 RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 # Two build tools, as released binaries checked against their checksums:
 # compiling them would take longer than using them. Dependabot does not see
@@ -52,7 +52,7 @@ RUN cargo auditable build --release --locked --bin windgap-controller --bin wind
 
 # The license texts of the dependencies of each binary. This stage runs on the
 # platform of the build machine: its result is the same for every target.
-FROM --platform=$BUILDPLATFORM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS licenses
+FROM --platform=$BUILDPLATFORM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS licenses
 # cargo-about, as the released binary, checked against its checksum.
 ARG BUILDARCH
 RUN case "$BUILDARCH" in \
