@@ -6,6 +6,8 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+## 0.1.0
+
 The first release of Windgap.
 
 ### Added
