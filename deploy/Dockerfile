@@ -43,7 +43,9 @@ RUN case "$BUILDARCH" in \
     && rm /tmp/tool.tar.gz
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+# A download cache of its own: this stage and the build stage run at the same
+# time, and two downloads into one folder break each other.
+RUN --mount=type=cache,id=licenses-registry,target=/usr/local/cargo/registry \
     cargo fetch --locked && mkdir /out \
     && for bin in controller proxy; do \
          cargo about generate --frozen --fail --manifest-path "crates/windgap-$bin/Cargo.toml" \
