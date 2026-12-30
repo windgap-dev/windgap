@@ -2,7 +2,7 @@ module github.com/windgap-dev/windgap/test/conformance
 
 go 1.27.0
 
-require sigs.k8s.io/gateway-api/conformance v1.7.0
+require sigs.k8s.io/gateway-api/conformance v1.7.1
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
