@@ -33,6 +33,8 @@ jobs:
         # Read from the API, not from the event, so that running the job
         # again sees the pull request as it is now.
         run: |
+          # The "$" names in the query are GraphQL variables, not shell ones.
+          # shellcheck disable=SC2016
           gh api graphql \
             -f query='query($owner: String!, $name: String!, $number: Int!) {
               repository(owner: $owner, name: $name) {
