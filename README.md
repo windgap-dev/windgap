@@ -11,7 +11,7 @@ Windgap turns the Gateway API resources of a cluster into running proxies. A con
 
 ## Key features
 
-- **Gateway API, tested for conformance.** `HTTPRoute` over HTTP and HTTPS, `ListenerSet`, `ReferenceGrant`, header changes, redirects, weights, timeouts and retries. Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.0, and the 21 tests of the seven extended features it supports.
+- **Gateway API, tested for conformance.** `HTTPRoute` over HTTP and HTTPS, `ListenerSet`, `ReferenceGrant`, header changes, redirects, weights, timeouts and retries. Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 21 tests of the seven extended features it supports.
 - **A fast data plane.** Each proxy runs one Pingora runtime for each CPU. In a [benchmark](bench/RESULTS.md) of seven gateways, Windgap served the most requests a second at every number of connections.
 - **Changes without reloads.** The controller sends a proxy only what changed, and the proxy swaps its routing table atomically. A new route is served in about 10 ms, and a change costs the same with ten routes and with ten thousand.
 - **A small footprint.** With 5,000 routes, the controller holds about 120 MiB and a proxy about 33 MiB.

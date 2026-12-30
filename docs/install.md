@@ -24,7 +24,7 @@ kubectl get gateway,httproute
 The cluster needs the Gateway API v1.7 CRDs, standard channel:
 
 ```sh
-kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml
 ```
 
 Windgap is two Helm charts. Install a [release](../RELEASING.md) from the GitHub Container Registry:

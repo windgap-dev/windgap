@@ -4,7 +4,7 @@ Windgap implements the [Gateway API](https://gateway-api.sigs.k8s.io/) v1.7, sta
 
 ## Conformance
 
-Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.0, and the 21 tests of the seven extended features it supports:
+Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 21 tests of the seven extended features it supports:
 
 `GatewayInfrastructure`, `HTTPRouteRequestTimeout`, `HTTPRouteBackendTimeout`, `HTTPRouteResponseHeaderModification`, `HTTPRouteRetryCodes`, `HTTPRouteRetryConnectionError` and `ListenerSet`.
 

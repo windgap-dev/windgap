@@ -6,6 +6,10 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+### Changed
+
+- **Gateway API v1.7.1.** The conformance suite and the CRDs that the documentation installs are now v1.7.1. Windgap passes the same tests as with v1.7.0.
+
 ## 0.1.0
 
 The first release of Windgap.

@@ -15,7 +15,7 @@ vars:
   # The one version of the crates, the charts and the images.
   VERSION:
     sh: deploy/version.sh get
-  GATEWAY_API_VERSION: v1.7.0
+  GATEWAY_API_VERSION: v1.7.1
   HOST_PORT: 8080
   HOST_TLS_PORT: 8443
 
