@@ -42,12 +42,12 @@ tasks:
       - trivy fs .
 
   version:
-    desc: Print the version and check that the crates and both charts carry it
+    desc: Print the version and check that the crates, both charts and the changelog carry it
     cmds:
       - deploy/version.sh check
 
   version:set:
-    desc: "Write a new version into the crates and both charts: task version:set -- 0.2.0"
+    desc: "Write a new version into the crates, both charts and the changelog: task version:set -- 0.2.0"
     cmds:
       - deploy/version.sh set {{.CLI_ARGS}}
 

@@ -46,7 +46,7 @@ task deny       # dependency licenses, vulnerabilities and sources
 task licenses   # license texts for the images, needs cargo-about
 task crd        # after a change to the WindgapParameters types
 task scan       # vulnerable dependencies, secrets, risky settings, needs trivy
-task version    # the crates and both charts carry the same version
+task version    # the crates and both charts carry the same version, and the changelog describes it
 helm lint deploy/helm/windgap deploy/helm/windgap-crds
 ```
 
@@ -62,5 +62,6 @@ The dev cluster and the benchmark cluster use their own kubeconfig files, `.dev/
 ## Conventions
 
 - Comments say what the code is for, in a line or two. No history in comments.
+- A change that users notice adds a line under `Unreleased` in `CHANGELOG.md`. A breaking change goes under `### Breaking changes` there, with what to change to upgrade. `task version:set` moves the lines under the new version: do not move them by hand.
 - A change in behaviour updates the page in `docs/` that describes it. `README.md` stays short: detail goes to `docs/`.
 - Raw benchmark output in `bench/results/` is not committed. `bench/RESULTS.md` and the charts in `docs/images/` are the published results. The charts come from the numbers in `bench/charts.py`: change those with the tables and run `task bench:charts`.

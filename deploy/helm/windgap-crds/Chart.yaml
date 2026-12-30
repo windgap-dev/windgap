@@ -2,8 +2,8 @@ apiVersion: v2
 name: windgap-crds
 description: The custom resource definitions of Windgap. Install it before the windgap chart
 type: application
-version: 0.0.1
-appVersion: "0.0.1"
+version: 0.1.0-rc.1
+appVersion: "0.1.0-rc.1"
 home: https://github.com/windgap-dev/windgap
 sources:
   - https://github.com/windgap-dev/windgap
