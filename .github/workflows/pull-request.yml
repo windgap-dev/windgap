@@ -1,0 +1,54 @@
+name: Pull request
+
+# The rules a pull request follows before anyone reviews it: its title, the
+# name of its branch and, from a fork, the issue it belongs to.
+# CONTRIBUTING.md states them, .github/scripts/pull-request.sh checks them.
+on:
+  pull_request:
+    # "edited" covers a new title and a new description.
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pull-request:
+    name: pull request
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the title, the branch and the linked issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        # Read from the API, not from the event, so that running the job
+        # again sees the pull request as it is now.
+        run: |
+          gh api graphql \
+            -f query='query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  title
+                  headRefName
+                  isCrossRepository
+                  closingIssuesReferences { totalCount }
+                }
+              }
+            }' \
+            -f owner="${GITHUB_REPOSITORY_OWNER}" -f name="${GITHUB_REPOSITORY#*/}" -F number="${NUMBER}" \
+            --jq .data.repository.pullRequest > pull-request.json
+          TITLE=$(jq -r .title pull-request.json)
+          BRANCH=$(jq -r .headRefName pull-request.json)
+          FORK=$(jq -r .isCrossRepository pull-request.json)
+          ISSUES=$(jq -r .closingIssuesReferences.totalCount pull-request.json)
+          export TITLE BRANCH FORK ISSUES
+          .github/scripts/pull-request.sh check

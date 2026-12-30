@@ -41,7 +41,7 @@ jobs:
       - run: deploy/version.sh check
 
   # The workflows themselves: syntax, and patterns that leak a token or run
-  # code from a pull request.
+  # code from a pull request. And the shell scripts of the repository.
   workflows:
     runs-on: ubuntu-24.04
     steps:
@@ -50,6 +50,7 @@ jobs:
           persist-credentials: false
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: pipx run zizmor==1.34.0 --offline .github
+      - run: shellcheck -x -P SCRIPTDIR .github/scripts/*.sh deploy/*.sh bench/*.sh
 
   # The chart on a real cluster, k3d: requests through a Gateway, pods that
   # pose as proxies, and the Gateway API conformance suite.

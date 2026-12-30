@@ -1,0 +1,49 @@
+name: Label
+
+# Gives a pull request the labels its title asks for. The labels sort the
+# release notes and decide the next version: RELEASING.md.
+#
+# The trigger is pull_request_target because a pull request from a fork has
+# no right to label itself. The job runs the script of the base branch and
+# never checks out or runs anything from the pull request.
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, edited, reopened]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # The base branch: the default of this trigger.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Set the labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels="repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/labels"
+          TITLE=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}" --jq .title)
+          export TITLE
+          wanted=$(.github/scripts/pull-request.sh labels)
+          current=$(gh api "${labels}" --jq '.[].name')
+          for label in ${wanted}; do
+            grep -qxF "${label}" <<< "${current}" || gh api -X POST "${labels}" -f "labels[]=${label}" --silent
+          done
+          # A new title can take back what the old one asked for.
+          for label in breaking feature bug; do
+            if grep -qxF "${label}" <<< "${current}" && ! grep -qxF "${label}" <<< "${wanted}"; then
+              gh api -X DELETE "${labels}/${label}" --silent
+            fi
+          done
