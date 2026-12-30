@@ -1,4 +1,9 @@
-# Windgap
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/windgap-dark.svg">
+    <img src="docs/images/windgap.svg" alt="Windgap" width="340">
+  </picture>
+</h1>
 
 **A fast, lightweight Kubernetes [Gateway API](https://gateway-api.sigs.k8s.io/) implementation, written in Rust, with a data plane built on [Pingora](https://github.com/cloudflare/pingora).**
 
@@ -71,6 +76,7 @@ To install a release in your own cluster with Helm, see [Install](docs/install.m
 | [Benchmark](bench/RESULTS.md) | Results against six other gateways, and [how to run it](bench/README.md) |
 | [Development](docs/development.md) | Building, tests, the conformance suite, the repository layout |
 | [Releasing](RELEASING.md) | Versions, what a release publishes, how to check a signature |
+| [Changelog](CHANGELOG.md) | What each release changed, and how to upgrade over a breaking change |
 
 ## How it works
 

@@ -1,0 +1,20 @@
+# Changelog
+
+What changed in each release of Windgap, written for the people who run it. A breaking change comes with the steps to upgrade.
+
+The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releases) repeat its section and add every merged pull request with its author. [RELEASING.md](RELEASING.md) says which version number a change raises.
+
+## Unreleased
+
+## 0.1.0
+
+The first release of Windgap.
+
+### Added
+
+- **The controller and the proxy**, as the images `windgap-controller` and `windgap-proxy` for linux/amd64 and linux/arm64, and the Helm charts `windgap` and `windgap-crds`. Images and charts are signed, and the images carry an SBOM and the licenses of their dependencies.
+- **Gateway API v1.7, standard channel, for HTTP and HTTPS:** `Gateway`, `HTTPRoute`, `ListenerSet` and `ReferenceGrant`, with header changes, redirects, weights, timeouts and retries. Windgap passes the 40 core tests of the `GATEWAY-HTTP` conformance profile and the 21 tests of the seven extended features it supports. [docs/gateway-api.md](docs/gateway-api.md) lists what is supported and what is not.
+- **`WindgapParameters`** (`gateway.windgap.dev/v1alpha1`), for one Gateway or for a GatewayClass: replicas or autoscaling, resources, timeouts, shutdown times, the read buffer, Service and pod settings, and overlays. See [docs/configuration.md](docs/configuration.md).
+- **Proxies for each Gateway**, with their own Deployment, Service and identity. They receive only that Gateway's routes and certificates, over an encrypted stream, and take a change without a reload.
+- **High availability by default:** two controllers with leader election, two proxies for each Gateway, a PodDisruptionBudget and a graceful shutdown. Proxies keep serving when no controller runs.
+- **An access log**, one line for each request, and a health port on every proxy.

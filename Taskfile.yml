@@ -42,12 +42,12 @@ tasks:
       - trivy fs .
 
   version:
-    desc: Print the version and check that the crates and both charts carry it
+    desc: Print the version and check that the crates, both charts and the changelog carry it
     cmds:
       - deploy/version.sh check
 
   version:set:
-    desc: "Write a new version into the crates and both charts: task version:set -- 0.2.0"
+    desc: "Write a new version into the crates, both charts and the changelog: task version:set -- 0.2.0"
     cmds:
       - deploy/version.sh set {{.CLI_ARGS}}
 
@@ -100,6 +100,12 @@ tasks:
     deps: [dev:up]
     cmds:
       - task: images
+      - task: dev:install
+
+  dev:install:
+    desc: Install the images that `task images` built into the dev cluster
+    deps: [dev:up]
+    cmds:
       - k3d image import -c {{.CLUSTER}} windgap-controller:{{.VERSION}} windgap-proxy:{{.VERSION}}
       # The CRDs are a chart of their own, so an upgrade updates them.
       - >-
@@ -107,7 +113,7 @@ tasks:
         --create-namespace --wait
       # Helm keeps the last values when none are given, such as the Service
       # type that `task conformance` sets.
-      # The images built above, in place of the released ones.
+      # The images built here, in place of the released ones.
       - >-
         helm upgrade --install windgap deploy/helm/windgap --namespace windgap-system
         --create-namespace --reset-values --wait
@@ -216,11 +222,14 @@ tasks:
       - kubectl -n windgap-system rollout status deployment/windgap-controller --timeout=90s
       - kubectl apply -f test/conformance/rbac.yaml
       - kubectl -n windgap-conformance delete pod conformance --ignore-not-found
+      # A proxy with a request in flight may take longer to stop than the 30 s
+      # that the suite waits for a namespace to go: DeleteTimeout covers it.
       - >-
         kubectl -n windgap-conformance run conformance
         --image=windgap-conformance:{{.VERSION}} --image-pull-policy=Never --restart=Never
         --overrides='{"spec":{"serviceAccountName":"conformance"}}'
         -- -test.v -test.timeout=3h -gateway-class=windgap -conformance-profiles=GATEWAY-HTTP
+        -timeout-config-overrides=DeleteTimeout:90
         -report-output=/tmp/report.yaml -organization=windgap -project=windgap -version={{.VERSION}}
         -url=https://github.com/windgap-dev/windgap -contact=https://github.com/windgap-dev/windgap/issues
         {{.CLI_ARGS}}

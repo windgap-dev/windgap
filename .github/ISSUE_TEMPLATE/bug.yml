@@ -1,0 +1,35 @@
+name: Bug report
+description: Windgap does something else than the documentation or the Gateway API says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: resources
+    attributes:
+      label: Resources
+      description: The manifests of the Gateway and the routes, and their status (`kubectl get gateway,httproute -o yaml`). Remove hostnames and secrets you do not want to publish.
+      render: yaml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The logs of the controller and of the Gateway's proxies around the time of the problem.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Windgap version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Kubernetes and Gateway API version
+      placeholder: Kubernetes 1.34 on EKS, Gateway API v1.7.0

@@ -16,9 +16,11 @@ cargo test -p windgap-core
 
 | Workflow | When | What it does |
 |---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request and push to `main`, and once a day | Format, clippy and tests on amd64 and arm64, chart lint, the version check, a check of the workflows, the cluster tests with the conformance suite, a scan of the built images, and `cargo deny` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request and push to `main`, and once a day | Format, clippy and tests on amd64 and arm64, chart lint, the check of the version and the changelog, a check of the workflows and the shell scripts, the cluster tests with the conformance suite, a scan of the built images, and `cargo deny`. The image build reads the layer with the compiled dependencies from the cache of GitHub Actions, which the runs on `main` write |
 | [`security.yml`](../.github/workflows/security.yml) | Every pull request and push to `main`, and once a week | Trivy on the repository, CodeQL, a review of new dependencies, the OpenSSF Scorecard, and a scan of the released images |
-| [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml`, then the images, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
+| [`pull-request.yml`](../.github/workflows/pull-request.yml) | Every pull request, also when its title or description changes | The title, the branch name and, from a fork, the linked issue, as [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests) asks |
+| [`label.yml`](../.github/workflows/label.yml) | Every pull request from a branch of this repository, also when its title changes | The labels that the title asks for |
+| [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml` while the images build, then the version tags, the signatures, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
 
 Dependabot opens the pull requests for new versions of crates, Go modules, actions and base images.
 
@@ -39,7 +41,7 @@ The rest needs a cluster, and CI has one. Its `cluster` job creates a k3d cluste
 
 | Task | What it checks |
 |---|---|
-| `task dev:deploy` | The images build, the charts install, the controllers become ready |
+| `task dev:deploy` | The images build, the charts install, the controllers become ready. CI builds the images itself, to use its cache, and runs the second half as `task dev:install` |
 | `task dev:smoke`, `task dev:smoke:https` | A request through a Gateway of the installed chart, over HTTP and HTTPS |
 | `task dev:smoke:security` | A pod made by hand under a Gateway's account is refused by the controller, and one without the proxies' labels does not reach it |
 | `task conformance` | The upstream suite: the controller's status and the proxies' behaviour |

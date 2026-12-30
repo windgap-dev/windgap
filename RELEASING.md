@@ -17,6 +17,17 @@ task version               # prints it, and fails when the files disagree
 task version:set -- 1.4.2  # writes a new one into all of them
 ```
 
+## The changelog
+
+[CHANGELOG.md](CHANGELOG.md) says what each release changed, for the people who run Windgap.
+
+- **A pull request that users notice adds a line under `Unreleased`**, below one of these headings: `### Breaking changes`, `### Added`, `### Changed`, `### Fixed` or `### Security`. A dependency update needs no line of its own.
+- **A breaking change says what breaks and what to change to upgrade**: the old value and the new one, or the command to run.
+- **`task version:set` gives a release its section.** It moves what is under `Unreleased` below a heading with the new version. A release candidate moves nothing: it is described by `Unreleased`.
+- **`task version` fails when the changelog says nothing about the version**, so a release without a section does not pass CI.
+
+The notes of a GitHub release start with that section. Below it, GitHub lists every pull request merged since the release before, with its author, and names the people who contributed for the first time.
+
 ## Which number to raise
 
 Versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`. What counts as the public interface:
@@ -35,8 +46,8 @@ Versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`. 
 
 Rules that go with the table:
 
-- **Before `1.0.0`, a breaking change raises MINOR.** `0.4.2` → `0.5.0` may break; `0.4.2` → `0.4.3` never does. The release notes list every breaking change with the steps to upgrade.
-- **The labels of the merged pull requests decide.** A `breaking` label since the last release means MAJOR (MINOR before `1.0.0`), a `feature` label means MINOR, anything else PATCH.
+- **Before `1.0.0`, a breaking change raises MINOR.** `0.4.2` → `0.5.0` may break; `0.4.2` → `0.4.3` never does. The changelog lists every breaking change with the steps to upgrade.
+- **The labels of the merged pull requests decide.** A `breaking` label since the last release means MAJOR (MINOR before `1.0.0`), a `feature` label means MINOR, anything else PATCH. The labels come from the titles: `!` gives `breaking` and `feat` gives `feature`, as [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) describes.
 - **A deprecation comes one MINOR before the removal**, and the removal is a MAJOR.
 - **A new controller works with the proxies of the release before it.** An upgrade replaces the controller first and rolls the proxies after, so a change to the config stream between them must keep that order working. A change that cannot is a breaking change.
 - **A release candidate is `1.5.0-rc.1`.** Use one before a MINOR or MAJOR that deserves a trial. It is published like a release and marked as a pre-release.
@@ -52,12 +63,14 @@ Only the latest release gets fixes, as [SECURITY.md](SECURITY.md) says.
 ## How to release
 
 1. **Check `main`.** The `CI` and `Security` workflows are green on the commit to release.
-2. **Set the version** on a branch, and open a pull request named `Release 1.4.2`:
+2. **Set the version** on the branch `release/1.4.2`, and open a pull request named `chore(release): 1.4.2`:
 
    ```sh
    task version:set -- 1.4.2
    task check
    ```
+
+   Read the new section of `CHANGELOG.md` in that pull request: it becomes the top of the release notes. Compare it with the pull requests merged since the last release, and add what is missing.
 
 3. **Merge it**, then tag the merge commit on `main` and push the tag:
 
@@ -68,13 +81,13 @@ Only the latest release gets fixes, as [SECURITY.md](SECURITY.md) says.
    ```
 
 4. **The `Release` workflow does the rest.** It:
-   - checks that the tag is on `main` and names the version in the files
+   - checks that the tag is on `main`, names the version in the files, and has a section in the changelog
    - runs every job of the `CI` workflow, the cluster tests and the conformance suite included
-   - builds both images on an amd64 and an arm64 runner, with an SBOM and build provenance
-   - puts the platforms together under the version tag and signs the images with [cosign](https://github.com/sigstore/cosign)
+   - at the same time, builds both images on an amd64 and an arm64 runner, with an SBOM and build provenance, and pushes them without a tag
+   - once every check has passed, puts the platforms together under the version tag and signs the images with [cosign](https://github.com/sigstore/cosign)
    - packages both charts, pushes them as OCI artifacts and signs them
-   - writes the GitHub release, with notes made from the merged pull requests ([.github/release.yml](.github/release.yml) sorts them by label)
-5. **Look at the result.** Edit the release notes: breaking changes need their upgrade steps. Check a signature, and install the release in a test cluster.
+   - writes the GitHub release: the section of the changelog, how to install, and the merged pull requests with their authors ([.github/release.yml](.github/release.yml) sorts them by label)
+5. **Look at the result.** Read the release notes, check a signature, and install the release in a test cluster.
 
 ## Checking a signature
 
@@ -93,7 +106,7 @@ docker buildx imagetools inspect ghcr.io/windgap-dev/windgap-proxy:1.4.2 --forma
 
 ## When a release goes wrong
 
-- **The workflow failed before the job `manifests`.** Nothing carries the version yet: the images of that run have no tag. Fix the cause on `main`, delete the tag, and tag the fixed commit.
+- **The workflow failed before the job `manifests`.** Nothing carries the version yet: the images of that run have no tag. When the cause is not in the code, run the failed jobs again. Otherwise fix it on `main` and release the next number: a version tag cannot be deleted or moved, so the failed number stays unused.
 - **The workflow failed later.** Run the failed jobs again. They push the same content under the same names.
 - **A published release is bad.** Do not delete it and never move its tag: someone may run it already. Release a PATCH with the fix, and say in the notes of the bad release which version replaces it.
 
@@ -109,14 +122,24 @@ Security, under Settings > Advanced Security:
 A ruleset for the default branch:
 
 - Restrict deletions and block force pushes
-- Require a pull request before merging, with conversations resolved. Add a required approval once there is a second maintainer
-- Require these status checks: `check (ubuntu-24.04)`, `check (ubuntu-24.04-arm)`, `workflows`, `cluster`, `dependencies` and `scan`
+- Require a pull request before merging, with one approval and conversations resolved. The repository admins are on the bypass list, so that a single maintainer can merge their own pull request
+- Require these status checks: `check (ubuntu-24.04)`, `check (ubuntu-24.04-arm)`, `workflows`, `cluster`, `dependencies`, `scan` and `pull request`
 - Require linear history and signed commits
+
+A ruleset for the names of branches:
+
+- Restrict creations for every branch except `main`, the types of [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) (`feat/*`, `fix/*` and the others), `release/*`, and the branches that Dependabot (`dependabot/**/*`) and the Revert button (`revert-*`, `revert-*/**/*`) create
+- Nobody on the bypass list
 
 A ruleset for the tags `v*`:
 
 - Restrict creations, with the repository admins on the bypass list, so only they can start a release
 - Restrict updates and deletions, with nobody on the bypass list
+
+Pull requests, under Settings > General:
+
+- Allow squash merging only, with the pull request title as the commit message and no description
+- Delete head branches automatically
 
 Actions, under Settings > Actions > General:
 
@@ -130,4 +153,4 @@ After the first release:
 - **Packages:** make the four packages public (two images, two charts) and check that each one is linked to this repository.
 - **Immutable releases: on**, so the assets and the tag of a published release cannot change.
 
-Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label of Dependabot.
+Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label of Dependabot. The `Label` workflow sets them from the title of a pull request. It has no right to label a pull request from a fork: set the labels that its title asks for before you merge it.

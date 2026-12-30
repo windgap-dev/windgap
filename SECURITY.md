@@ -4,7 +4,7 @@
 
 Please do not report a security problem in a public issue, pull request or discussion.
 
-Report it privately with GitHub's private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**. Only the maintainers can read the report.
+Report it privately with GitHub's private vulnerability reporting: [open a private report](https://github.com/windgap-dev/windgap/security/advisories/new), or open the **Security** tab of this repository and choose **Report a vulnerability**. Only the maintainers can read the report.
 
 A report helps most when it has:
 

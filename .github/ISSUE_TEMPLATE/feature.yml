@@ -1,0 +1,22 @@
+name: Feature request
+description: Something Windgap does not do yet
+labels: [feature]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: What you want to do, and why what Windgap has today is not enough.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How it could look. For a Gateway API feature, link the part of the specification.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to write this myself
