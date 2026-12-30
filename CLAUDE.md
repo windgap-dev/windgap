@@ -59,6 +59,15 @@ The dev cluster and the benchmark cluster use their own kubeconfig files, `.dev/
 - Workflows pin every action by commit, with the version in a comment, and tools by version and checksum. After a change to `.github/`, run `actionlint` and `zizmor --offline .github`. `actionlint` checks the scripts inside the workflows only when `shellcheck` is installed: CI has it.
 - Never push a tag or publish anything. Releases are the maintainer's to start.
 
+## Pull requests
+
+- The title is `type(scope): description`, with the types and scopes of `CONTRIBUTING.md`. It becomes the commit on `main`. A breaking change has `!` before the colon.
+- A branch in this repository is `type/short-description`, a release `release/X.Y.Z`. A ruleset refuses other names.
+- Do not set `feature`, `bug`, `breaking`, `dependencies`, `security` or `skip-changelog` by hand: the `Label` workflow sets them from the title.
+- A pull request from a fork has to close an issue. A branch of this repository needs none.
+- `.github/scripts/pull-request.sh` holds these rules. When a rule changes, change the script, `CONTRIBUTING.md` and the branch ruleset together.
+- After a change to a shell script, run `shellcheck -x -P SCRIPTDIR .github/scripts/*.sh deploy/*.sh bench/*.sh`.
+
 ## Conventions
 
 - Comments say what the code is for, in a line or two. No history in comments.
