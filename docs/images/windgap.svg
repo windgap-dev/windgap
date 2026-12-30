@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 406.5 112" width="406.5" height="112" role="img" aria-label="Windgap">
+  <title>Windgap</title>
+  <defs>
+    <linearGradient id="wind" x1="30" y1="0" x2="76" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2dd4bf"/>
+      <stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <path d="M12 22 L34 84 L52 57 L70 84 L92 22" fill="none" stroke="#1e2a4a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M31 24 H65 M45 41 H69" fill="none" stroke="url(#wind)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M122 57 L130.5 87 L139 69.6 L147.5 87 L156 57 M170 57 V87 M188.5 57 V87 M188.5 72 A15 15 0 0 1 218.5 72 V87 M263 72 A15 15 0 1 1 233 72 A15 15 0 1 1 263 72 M263 33 V87 M307.5 72 A15 15 0 1 1 277.5 72 A15 15 0 1 1 307.5 72 M307.5 57 V92 A15 15 0 0 1 281.01 101.64 M352 72 A15 15 0 1 1 322 72 A15 15 0 1 1 352 72 M352 57 V87 M368.5 57 V107 M398.5 72 A15 15 0 1 1 368.5 72 A15 15 0 1 1 398.5 72" fill="none" stroke="#1e2a4a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="170" cy="44.5" r="4.96" fill="#1e2a4a"/>
+</svg>

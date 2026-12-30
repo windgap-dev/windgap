@@ -1,4 +1,9 @@
-# Windgap
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/windgap-dark.svg">
+    <img src="docs/images/windgap.svg" alt="Windgap" width="340">
+  </picture>
+</h1>
 
 **A fast, lightweight Kubernetes [Gateway API](https://gateway-api.sigs.k8s.io/) implementation, written in Rust, with a data plane built on [Pingora](https://github.com/cloudflare/pingora).**
 
