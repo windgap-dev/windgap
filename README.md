@@ -71,6 +71,7 @@ To install a release in your own cluster with Helm, see [Install](docs/install.m
 | [Benchmark](bench/RESULTS.md) | Results against six other gateways, and [how to run it](bench/README.md) |
 | [Development](docs/development.md) | Building, tests, the conformance suite, the repository layout |
 | [Releasing](RELEASING.md) | Versions, what a release publishes, how to check a signature |
+| [Changelog](CHANGELOG.md) | What each release changed, and how to upgrade over a breaking change |
 
 ## How it works
 

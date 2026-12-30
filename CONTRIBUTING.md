@@ -26,6 +26,7 @@ For a larger change, open an issue before you write it, so the design can be agr
 - **One change in one pull request.** A fix and an unrelated cleanup are two.
 - **Tests come with the change.** Routing logic is tested in `windgap-core`, translation in `windgap-controller`, and behaviour on the wire in `crates/windgap-proxy/src/e2e.rs`.
 - **Documentation comes with the change.** A change in behaviour updates the page in `docs/` that describes it. After a change to the `WindgapParameters` types, run `task crd`.
+- **The changelog comes with the change.** A change that users notice adds a line under `Unreleased` in [CHANGELOG.md](CHANGELOG.md). A breaking change also says what to change to upgrade.
 - **`task check` passes**, and `task deny` after a change to the dependencies.
 - **A label says what kind of change it is:** `breaking`, `feature`, `bug`, `security` or `dependencies`. The labels sort the release notes and decide the next version number, as [RELEASING.md](RELEASING.md) describes.
 - **Conformance stays green.** A change to routing, status or the proxies should pass `task conformance`.

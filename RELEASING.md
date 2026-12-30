@@ -17,6 +17,17 @@ task version               # prints it, and fails when the files disagree
 task version:set -- 1.4.2  # writes a new one into all of them
 ```
 
+## The changelog
+
+[CHANGELOG.md](CHANGELOG.md) says what each release changed, for the people who run Windgap.
+
+- **A pull request that users notice adds a line under `Unreleased`**, below one of these headings: `### Breaking changes`, `### Added`, `### Changed`, `### Fixed` or `### Security`. A dependency update needs no line of its own.
+- **A breaking change says what breaks and what to change to upgrade**: the old value and the new one, or the command to run.
+- **`task version:set` gives a release its section.** It moves what is under `Unreleased` below a heading with the new version. A release candidate moves nothing: it is described by `Unreleased`.
+- **`task version` fails when the changelog says nothing about the version**, so a release without a section does not pass CI.
+
+The notes of a GitHub release start with that section. Below it, GitHub lists every pull request merged since the release before, with its author, and names the people who contributed for the first time.
+
 ## Which number to raise
 
 Versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`. What counts as the public interface:
@@ -35,7 +46,7 @@ Versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`. 
 
 Rules that go with the table:
 
-- **Before `1.0.0`, a breaking change raises MINOR.** `0.4.2` → `0.5.0` may break; `0.4.2` → `0.4.3` never does. The release notes list every breaking change with the steps to upgrade.
+- **Before `1.0.0`, a breaking change raises MINOR.** `0.4.2` → `0.5.0` may break; `0.4.2` → `0.4.3` never does. The changelog lists every breaking change with the steps to upgrade.
 - **The labels of the merged pull requests decide.** A `breaking` label since the last release means MAJOR (MINOR before `1.0.0`), a `feature` label means MINOR, anything else PATCH.
 - **A deprecation comes one MINOR before the removal**, and the removal is a MAJOR.
 - **A new controller works with the proxies of the release before it.** An upgrade replaces the controller first and rolls the proxies after, so a change to the config stream between them must keep that order working. A change that cannot is a breaking change.
@@ -59,6 +70,8 @@ Only the latest release gets fixes, as [SECURITY.md](SECURITY.md) says.
    task check
    ```
 
+   Read the new section of `CHANGELOG.md` in that pull request: it becomes the top of the release notes. Compare it with the pull requests merged since the last release, and add what is missing.
+
 3. **Merge it**, then tag the merge commit on `main` and push the tag:
 
    ```sh
@@ -68,13 +81,13 @@ Only the latest release gets fixes, as [SECURITY.md](SECURITY.md) says.
    ```
 
 4. **The `Release` workflow does the rest.** It:
-   - checks that the tag is on `main` and names the version in the files
+   - checks that the tag is on `main`, names the version in the files, and has a section in the changelog
    - runs every job of the `CI` workflow, the cluster tests and the conformance suite included
    - builds both images on an amd64 and an arm64 runner, with an SBOM and build provenance
    - puts the platforms together under the version tag and signs the images with [cosign](https://github.com/sigstore/cosign)
    - packages both charts, pushes them as OCI artifacts and signs them
-   - writes the GitHub release, with notes made from the merged pull requests ([.github/release.yml](.github/release.yml) sorts them by label)
-5. **Look at the result.** Edit the release notes: breaking changes need their upgrade steps. Check a signature, and install the release in a test cluster.
+   - writes the GitHub release: the section of the changelog, how to install, and the merged pull requests with their authors ([.github/release.yml](.github/release.yml) sorts them by label)
+5. **Look at the result.** Read the release notes, check a signature, and install the release in a test cluster.
 
 ## Checking a signature
 
@@ -93,7 +106,7 @@ docker buildx imagetools inspect ghcr.io/windgap-dev/windgap-proxy:1.4.2 --forma
 
 ## When a release goes wrong
 
-- **The workflow failed before the job `manifests`.** Nothing carries the version yet: the images of that run have no tag. Fix the cause on `main`, delete the tag, and tag the fixed commit.
+- **The workflow failed before the job `manifests`.** Nothing carries the version yet: the images of that run have no tag. When the cause is not in the code, run the failed jobs again. Otherwise fix it on `main` and release the next number: a version tag cannot be deleted or moved, so the failed number stays unused.
 - **The workflow failed later.** Run the failed jobs again. They push the same content under the same names.
 - **A published release is bad.** Do not delete it and never move its tag: someone may run it already. Release a PATCH with the fix, and say in the notes of the bad release which version replaces it.
 
