@@ -18,7 +18,7 @@ cargo test -p windgap-core
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) | Every pull request and push to `main`, and once a day | Format, clippy and tests on amd64 and arm64, chart lint, the check of the version and the changelog, a check of the workflows, the cluster tests with the conformance suite, a scan of the built images, and `cargo deny` |
 | [`security.yml`](../.github/workflows/security.yml) | Every pull request and push to `main`, and once a week | Trivy on the repository, CodeQL, a review of new dependencies, the OpenSSF Scorecard, and a scan of the released images |
-| [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml`, then the images, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
+| [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml` while the images build, then the version tags, the signatures, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
 
 Dependabot opens the pull requests for new versions of crates, Go modules, actions and base images.
 

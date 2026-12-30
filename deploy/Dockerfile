@@ -3,9 +3,22 @@
 
 FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
-# Writes the list of crates into each binary, so that image scanners find a
-# vulnerable dependency.
-RUN cargo install cargo-auditable --locked --version 0.7.8
+# cargo-auditable writes the list of crates into each binary, so that image
+# scanners find a vulnerable dependency. The released binary, checked against
+# its checksum: compiling the tool would take longer than using it.
+# Dependabot does not see this version or the one of cargo-about below: raise
+# them by hand, with the checksums of both platforms.
+ARG TARGETARCH
+RUN case "$TARGETARCH" in \
+      amd64) arch=x86_64 sum=6de0005fc0d414551da45d679bca258565d521ff8ee51c9da10ceed6b957a033 ;; \
+      arm64) arch=aarch64 sum=3a84e9242f1309e519e7eeb941e08c7857ca62ce663913c222a73481120461a5 ;; \
+      *) echo "no cargo-auditable for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && name="cargo-auditable-$arch-unknown-linux-musl" \
+    && curl -fsSL -o /tmp/tool.tar.xz "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/$name.tar.xz" \
+    && echo "$sum  /tmp/tool.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/tool.tar.xz -C /usr/local/cargo/bin --strip-components=1 "$name/cargo-auditable" \
+    && rm /tmp/tool.tar.xz
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -16,7 +29,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # The license texts of the dependencies of each binary. This stage runs on the
 # platform of the build machine: its result is the same for every target.
 FROM --platform=$BUILDPLATFORM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS licenses
-RUN cargo install cargo-about --locked --version 0.9.3 --features cli
+# cargo-about, as the released binary, checked against its checksum.
+ARG BUILDARCH
+RUN case "$BUILDARCH" in \
+      amd64) arch=x86_64 sum=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 ;; \
+      arm64) arch=aarch64 sum=eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e ;; \
+      *) echo "no cargo-about for $BUILDARCH" >&2; exit 1 ;; \
+    esac \
+    && name="cargo-about-0.9.3-$arch-unknown-linux-musl" \
+    && curl -fsSL -o /tmp/tool.tar.gz "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$name.tar.gz" \
+    && echo "$sum  /tmp/tool.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/tool.tar.gz -C /usr/local/cargo/bin --strip-components=1 "$name/cargo-about" \
+    && rm /tmp/tool.tar.gz
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
