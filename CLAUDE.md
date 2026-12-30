@@ -56,7 +56,7 @@ The dev cluster and the benchmark cluster use their own kubeconfig files, `.dev/
 
 - One version for the crates, both charts and both images. Change it only with `task version:set -- X.Y.Z`, never by hand in one file.
 - `RELEASING.md` says which number a change raises. A change that removes or renames a Helm value or a `WindgapParameters` field, or changes a default, is a breaking change: say so, and do not make one without the maintainer's decision.
-- Workflows pin every action by commit, with the version in a comment, and tools by version and checksum. After a change to `.github/`, run `actionlint` and `zizmor --offline .github`.
+- Workflows pin every action by commit, with the version in a comment, and tools by version and checksum. After a change to `.github/`, run `actionlint` and `zizmor --offline .github`. `actionlint` checks the scripts inside the workflows only when `shellcheck` is installed: CI has it.
 - Never push a tag or publish anything. Releases are the maintainer's to start.
 
 ## Conventions
