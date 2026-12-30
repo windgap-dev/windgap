@@ -63,7 +63,7 @@ The dev cluster and the benchmark cluster use their own kubeconfig files, `.dev/
 
 - The title is `type(scope): description`, with the types and scopes of `CONTRIBUTING.md`. It becomes the commit on `main`. A breaking change has `!` before the colon.
 - A branch in this repository is `type/short-description`, a release `release/X.Y.Z`. A ruleset refuses other names.
-- Do not set `feature`, `bug`, `breaking`, `dependencies`, `security` or `skip-changelog` by hand: the `Label` workflow sets them from the title.
+- Do not set `feature`, `bug`, `breaking`, `dependencies`, `security` or `skip-changelog` by hand: the `Label` workflow sets them from the title. It cannot label a pull request from a fork or one that only Dependabot has touched: there a maintainer sets what the title asks for.
 - A pull request from a fork has to close an issue. A branch of this repository needs none.
 - `.github/scripts/pull-request.sh` holds these rules. When a rule changes, change the script, `CONTRIBUTING.md` and the branch ruleset together.
 - After a change to a shell script, run `shellcheck -x -P SCRIPTDIR .github/scripts/*.sh deploy/*.sh bench/*.sh`.
