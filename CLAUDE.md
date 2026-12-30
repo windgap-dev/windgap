@@ -46,7 +46,7 @@ task deny       # dependency licenses, vulnerabilities and sources
 task licenses   # license texts for the images, needs cargo-about
 task crd        # after a change to the WindgapParameters types
 task scan       # vulnerable dependencies, secrets, risky settings, needs trivy
-task version    # the crates and both charts carry the same version
+task version    # the crates and both charts carry the same version, and the changelog describes it
 helm lint deploy/helm/windgap deploy/helm/windgap-crds
 ```
 
@@ -56,11 +56,21 @@ The dev cluster and the benchmark cluster use their own kubeconfig files, `.dev/
 
 - One version for the crates, both charts and both images. Change it only with `task version:set -- X.Y.Z`, never by hand in one file.
 - `RELEASING.md` says which number a change raises. A change that removes or renames a Helm value or a `WindgapParameters` field, or changes a default, is a breaking change: say so, and do not make one without the maintainer's decision.
-- Workflows pin every action by commit, with the version in a comment, and tools by version and checksum. After a change to `.github/`, run `actionlint` and `zizmor --offline .github`.
+- Workflows pin every action by commit, with the version in a comment, and tools by version and checksum. After a change to `.github/`, run `actionlint` and `zizmor --offline .github`. `actionlint` checks the scripts inside the workflows only when `shellcheck` is installed: CI has it.
 - Never push a tag or publish anything. Releases are the maintainer's to start.
+
+## Pull requests
+
+- The title is `type(scope): description`, with the types and scopes of `CONTRIBUTING.md`. It becomes the commit on `main`. A breaking change has `!` before the colon.
+- A branch in this repository is `type/short-description`, a release `release/X.Y.Z`. A ruleset refuses other names.
+- Do not set `feature`, `bug`, `breaking`, `dependencies`, `security` or `skip-changelog` by hand: the `Label` workflow sets them from the title. It cannot label a pull request from a fork or one that only Dependabot has touched: there a maintainer sets what the title asks for.
+- A pull request from a fork has to close an issue. A branch of this repository needs none.
+- `.github/scripts/pull-request.sh` holds these rules. When a rule changes, change the script, `CONTRIBUTING.md` and the branch ruleset together.
+- After a change to a shell script, run `shellcheck -x -P SCRIPTDIR .github/scripts/*.sh deploy/*.sh bench/*.sh`.
 
 ## Conventions
 
 - Comments say what the code is for, in a line or two. No history in comments.
+- A change that users notice adds a line under `Unreleased` in `CHANGELOG.md`. A breaking change goes under `### Breaking changes` there, with what to change to upgrade. `task version:set` moves the lines under the new version: do not move them by hand.
 - A change in behaviour updates the page in `docs/` that describes it. `README.md` stays short: detail goes to `docs/`.
 - Raw benchmark output in `bench/results/` is not committed. `bench/RESULTS.md` and the charts in `docs/images/` are the published results. The charts come from the numbers in `bench/charts.py`: change those with the tables and run `task bench:charts`.

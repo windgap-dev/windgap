@@ -18,7 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The tag is on main and names the version the files carry.
+  # The tag is on main, names the version the files carry, and CHANGELOG.md
+  # describes that version.
   version:
     runs-on: ubuntu-24.04
     outputs:
@@ -47,9 +48,10 @@ jobs:
       contents: read
 
   # Each platform is built on a runner of its own kind, and pushed without a
-  # tag. The next job puts the two together under the version.
+  # tag, while the checks run. Nothing carries the version until the next job,
+  # which waits for the checks.
   images:
-    needs: [version, checks]
+    needs: version
     strategy:
       matrix:
         include:
@@ -118,9 +120,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # One image for both platforms under the version, signed.
+  # One image for both platforms under the version, signed. The first job
+  # that publishes: it runs only when every check has passed.
   manifests:
-    needs: [version, images]
+    needs: [version, checks, images]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -202,7 +205,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The GitHub release, with notes from the merged pull requests.
+  # The GitHub release: what CHANGELOG.md says about the version, then the
+  # merged pull requests with their authors.
   release:
     needs: [version, charts]
     runs-on: ubuntu-24.04
@@ -212,6 +216,9 @@ jobs:
       REGISTRY: ${{ needs.version.outputs.registry }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: charts
@@ -225,6 +232,12 @@ jobs:
             *-rc.*) flags+=(--prerelease) ;;
           esac
           {
+            echo "## Summary"
+            echo
+            # Links into the repository have to be whole on the release page.
+            deploy/version.sh notes "${VERSION}" |
+              sed -E "s|\]\(([^)#:][^):]*)\)|](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/\1)|g"
+            echo
             echo "## Install"
             echo
             echo '```sh'
