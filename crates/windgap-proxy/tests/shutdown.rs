@@ -5,6 +5,7 @@
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -108,8 +109,24 @@ async fn status(port: u16, path: &str) -> Option<u16> {
     get(port, path).await.map(|(status, _)| status)
 }
 
+/// Where the tests take their ports: below the range the system picks from
+/// for port 0, so no listener that asks for any port gets one of them.
+const PORTS: std::ops::Range<u16> = 20_000..32_000;
+
+/// A free port that no other caller in this process gets.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let span = usize::from(PORTS.end - PORTS.start);
+    // Another test process starts at another place in the range.
+    let first = std::process::id() as usize;
+    for _ in 0..span {
+        let offset = (first + NEXT.fetch_add(1, Ordering::Relaxed)) % span;
+        let port = PORTS.start + u16::try_from(offset).expect("an offset within the range");
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port between {} and {}", PORTS.start, PORTS.end);
 }
 
 /// The proxy binary as a process. Killed when the test ends.

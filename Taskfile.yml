@@ -222,11 +222,14 @@ tasks:
       - kubectl -n windgap-system rollout status deployment/windgap-controller --timeout=90s
       - kubectl apply -f test/conformance/rbac.yaml
       - kubectl -n windgap-conformance delete pod conformance --ignore-not-found
+      # A proxy with a request in flight may take longer to stop than the 30 s
+      # that the suite waits for a namespace to go: DeleteTimeout covers it.
       - >-
         kubectl -n windgap-conformance run conformance
         --image=windgap-conformance:{{.VERSION}} --image-pull-policy=Never --restart=Never
         --overrides='{"spec":{"serviceAccountName":"conformance"}}'
         -- -test.v -test.timeout=3h -gateway-class=windgap -conformance-profiles=GATEWAY-HTTP
+        -timeout-config-overrides=DeleteTimeout:90
         -report-output=/tmp/report.yaml -organization=windgap -project=windgap -version={{.VERSION}}
         -url=https://github.com/windgap-dev/windgap -contact=https://github.com/windgap-dev/windgap/issues
         {{.CLI_ARGS}}
