@@ -149,6 +149,11 @@ Actions, under Settings > Actions > General:
 - Require approval for the workflows of every outside contributor's pull request
 - Read-only default permissions for the workflow token, and no right for Actions to approve pull requests
 
+Apps, installed on the organization for this repository only:
+
+- **Renovate**, which opens the pull requests for new versions.
+- **CodeRabbit**, the AI review on pull requests. It is free for a public repository. Its settings are in [`.coderabbit.yaml`](.coderabbit.yaml).
+
 After the first release:
 
 - **Packages:** make the four packages public (two images, two charts) and check that each one is linked to this repository.
