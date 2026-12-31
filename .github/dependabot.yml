@@ -3,6 +3,15 @@
 # schedule or the cooldown: turn them on in the repository settings.
 # The prefix gives its pull requests a title that follows CONTRIBUTING.md.
 version: 2
+# The Rust toolchain and the base images in one pull request: the `rust`
+# image of the Dockerfiles carries the version of rust-toolchain.toml, and
+# `deploy/pins.sh check` fails when the two disagree.
+multi-ecosystem-groups:
+  build:
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
 updates:
   - package-ecosystem: cargo
     directory: /
@@ -17,16 +26,14 @@ updates:
       rust:
         patterns: ["*"]
         update-types: [minor, patch]
-  # The toolchain in rust-toolchain.toml. The Dockerfiles carry the same
-  # version in their `rust` image: merge the two updates together.
   - package-ecosystem: rust-toolchain
     directory: /
-    schedule:
-      interval: weekly
+    patterns: ["*"]
+    multi-ecosystem-group: build
     cooldown:
       default-days: 7
-    commit-message:
-      prefix: chore(deps)
+  # The suite and the module with the API types are both required by name
+  # in go.mod, so the group raises them together.
   - package-ecosystem: gomod
     directory: /test/conformance
     schedule:
@@ -52,9 +59,7 @@ updates:
         patterns: ["*"]
   - package-ecosystem: docker
     directories: [/deploy, /bench, /test/conformance]
-    schedule:
-      interval: weekly
+    patterns: ["*"]
+    multi-ecosystem-group: build
     cooldown:
       default-days: 7
-    commit-message:
-      prefix: chore(deps)
