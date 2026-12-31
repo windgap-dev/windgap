@@ -3844,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "windgap-bench"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "windgap-controller"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "windgap-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "http",
  "regex",
@@ -3907,7 +3907,7 @@ dependencies = [
 
 [[package]]
 name = "windgap-proto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "http",
  "prost",
@@ -3921,7 +3921,7 @@ dependencies = [
 
 [[package]]
 name = "windgap-proxy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arc-swap",
