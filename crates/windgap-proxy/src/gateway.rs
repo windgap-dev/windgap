@@ -464,7 +464,7 @@ impl ProxyHttp for Gateway {
     }
 
     /// Runs once for every try at a backend.
-    async fn upstream_peer(&self, _session: &mut Session, ctx: &mut Ctx) -> Result<Box<HttpPeer>> {
+    async fn upstream_peer(&self, session: &mut Session, ctx: &mut Ctx) -> Result<Box<HttpPeer>> {
         let internal = || Error::explain(ErrorType::InternalError, "no upstream chosen");
         let route = ctx.route.clone().ok_or_else(internal)?;
         let mut addr = ctx.upstream.ok_or_else(internal)?;
@@ -472,6 +472,7 @@ impl ProxyHttp for Gateway {
         if ctx.tries > 0 {
             ctx.tried.push(addr);
             // The body so far passes the body filter again on a new try.
+            ctx.body_left = self.limits.request_body.filter(|_| !session.is_upgrade_req());
             if let Some(mirrored) = &mut ctx.mirrored {
                 mirrored.restart();
             }

@@ -1010,6 +1010,23 @@ async fn a_body_too_large_to_keep_is_not_sent_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_try_counts_the_body_from_its_start() {
+    let backend =
+        Upstream::start(|n, hit| Reply { body: hit.body.clone(), ..reply(if n == 0 { 503 } else { 200 }) }).await;
+    let mut tried = route("/", &[backend.addr]);
+    tried.retry = retry(1, &[503], ms(10));
+    let limits = Limits { request_body: Some(1000), ..Limits::default() };
+    let proxy = Proxy::start_limited(http(vec![tried]), limits, 1).await;
+
+    // Over half of the limit: counted on both tries it would be over it.
+    let body = vec![b'a'; 600];
+    let got = send(proxy.http(), "POST", "/order", &body).await;
+    assert_eq!(got.status, 200);
+    assert!(got.body == body);
+    assert_eq!(backend.hits().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_wait_between_tries_doubles_up_to_ten_times_the_first() {
     let backend = Upstream::start(|_, _| reply(503)).await;
     let mut tried = route("/", &[backend.addr]);

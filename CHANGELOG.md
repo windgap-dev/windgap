@@ -17,6 +17,10 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 - **HTTP/2 without TLS.** A Service port with `appProtocol: kubernetes.io/h2c` is spoken to in HTTP/2, and a client can start with HTTP/2 on an `HTTP` listener. See [docs/gateway-api.md](docs/gateway-api.md#http2-without-tls).
 - **Eleven more Gateway API features pass their conformance tests** and are named in the GatewayClass status: 49 tests of 32 extended features now. See [docs/gateway-api.md](docs/gateway-api.md#conformance).
 
+### Fixed
+
+- **A request that is tried again is no longer refused for its size.** With a `maxRequestBodyBytes` limit, a request whose body was over half of the limit got `413` on a new try, because the body was counted on every try.
+
 ## 0.4.0
 
 ### Breaking changes
