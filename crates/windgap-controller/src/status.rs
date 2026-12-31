@@ -197,6 +197,8 @@ pub fn supported_features(listener_sets: bool) -> Vec<&'static str> {
     let mut features = vec![
         "Gateway",
         "GatewayAddressEmpty",
+        "GatewayHTTPListenerIsolation",
+        "GatewayHTTPSListenerDetectMisdirectedRequests",
         "GatewayInfrastructure",
         "GatewayPort8080",
         "HTTPRoute",
@@ -696,6 +698,8 @@ mod tests {
             assert!(features.windows(2).all(|pair| pair[0] < pair[1]), "{features:?}");
             for claimed in [
                 "GatewayAddressEmpty",
+                "GatewayHTTPListenerIsolation",
+                "GatewayHTTPSListenerDetectMisdirectedRequests",
                 "GatewayPort8080",
                 "HTTPRoute303RedirectStatusCode",
                 "HTTPRoute307RedirectStatusCode",

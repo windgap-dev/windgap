@@ -40,6 +40,60 @@ struct Port {
     exact: Hosts,
     /// Wildcard hostnames, then the entries for every host.
     rest: Bucket,
+    /// Set where listeners share the port: a request is for one of them.
+    listeners: Option<Arc<Listeners>>,
+}
+
+/// The listeners that share a port, by their hostname.
+#[derive(Debug, Default)]
+struct Listeners {
+    exact: HashMap<String, u32>,
+    /// The longest suffix first.
+    wildcard: Vec<(String, u32)>,
+    any: Option<u32>,
+}
+
+impl Listeners {
+    /// The listeners of each port that has more than one. A hostname that
+    /// two listeners of a port have goes to the first.
+    fn shared(snapshot: &Snapshot) -> HashMap<u16, Self> {
+        let mut ports: HashMap<u16, (usize, Self)> = HashMap::new();
+        for (index, listener) in snapshot.listeners.iter().enumerate() {
+            let (count, listeners) = ports.entry(listener.port).or_default();
+            *count += 1;
+            let index = index as u32;
+            match listener.hostname.as_deref().map_or(HostPattern::Any, HostPattern::parse) {
+                HostPattern::Exact(host) => {
+                    listeners.exact.entry(host).or_insert(index);
+                }
+                HostPattern::Wildcard(suffix) => {
+                    if listeners.wildcard.iter().all(|(taken, _)| *taken != suffix) {
+                        listeners.wildcard.push((suffix, index));
+                    }
+                }
+                HostPattern::Any => {
+                    listeners.any.get_or_insert(index);
+                }
+            }
+        }
+        let shared = ports.into_iter().filter(|(_, (count, _))| *count > 1);
+        shared
+            .map(|(port, (_, mut listeners))| {
+                listeners.wildcard.sort_by_key(|(suffix, _)| Reverse(suffix.len()));
+                (port, listeners)
+            })
+            .collect()
+    }
+
+    /// The listener a host is for: the one whose hostname fits it best.
+    /// `host` must be lowercase and without a port, see [`normalize_host`].
+    fn of(&self, host: &str) -> Option<u32> {
+        if let Some(listener) = self.exact.get(host) {
+            return Some(*listener);
+        }
+        let fits = |suffix: &str| host.len() > suffix.len() && host.ends_with(suffix);
+        self.wildcard.iter().find(|(suffix, _)| fits(suffix)).map(|(_, listener)| *listener).or(self.any)
+    }
 }
 
 /// Entries, the one to try first at the front.
@@ -134,6 +188,9 @@ impl RoutingTable {
             labels.push(Arc::new(of_listener));
         }
         put_buckets(&mut ports, buckets);
+        for (port, listeners) in Listeners::shared(snapshot) {
+            ports.entry(port).or_default().listeners = Some(Arc::new(listeners));
+        }
         Self { version: snapshot.version.clone(), ports, labels }
     }
 
@@ -198,13 +255,32 @@ impl RoutingTable {
     }
 
     /// The most specific route matching the request on a Gateway port.
+    /// Where listeners share the port, only the routes of the listener the
+    /// request's host is for count.
     pub fn find(&self, port: u16, req: &RequestView<'_>) -> Option<&Arc<CompiledRoute>> {
         let host = normalize_host(req.host);
         let port = self.ports.get(&port)?;
+        let listener = match &port.listeners {
+            Some(listeners) => Some(listeners.of(&host)?),
+            None => None,
+        };
+        let fits = |e: &Arc<Entry>| listener.is_none_or(|listener| e.rank.listener == listener) && e.matches(req);
         // An exact hostname outranks every wildcard, whatever the path.
-        let exact = port.exact.get(&host).iter().find(|e| e.matches(req));
-        let entry = exact.or_else(|| port.rest.iter().find(|e| e.host.matches(&host) && e.matches(req)));
+        let exact = port.exact.get(&host).iter().find(|e| fits(e));
+        let entry = exact.or_else(|| port.rest.iter().find(|e| e.host.matches(&host) && fits(e)));
         entry.map(|e| &e.route)
+    }
+
+    /// Whether a request for `host` came on a connection that was made for
+    /// another listener of the port. `server_name` is the name the client
+    /// asked for in the TLS handshake.
+    pub fn misdirected(&self, port: u16, server_name: &str, host: &str) -> bool {
+        let Some(listeners) = self.ports.get(&port).and_then(|port| port.listeners.as_deref()) else {
+            return false;
+        };
+        let made_for = listeners.of(&normalize_host(server_name));
+        let wanted = listeners.of(&normalize_host(host));
+        matches!((made_for, wanted), (Some(made_for), Some(wanted)) if made_for != wanted)
     }
 }
 
@@ -631,6 +707,109 @@ mod tests {
         let headers = HeaderMap::new();
         let req = RequestView { host: "x", method: &Method::GET, path: "/", headers: &headers };
         assert!(t.find(81, &req).is_none());
+    }
+
+    /// Listeners of port 80, each with one route of its own name that takes
+    /// every path of the listener's hostname.
+    fn shared_port(listeners: &[(&str, Option<&str>)]) -> RoutingTable {
+        let listener = |(name, hostname): &(&str, Option<&str>)| Listener {
+            name: name.to_string(),
+            port: 80,
+            hostname: hostname.map(str::to_string),
+            tls: None,
+            routes: vec![Arc::new(route(name, hostname.as_slice(), vec![prefix("/")]))],
+        };
+        RoutingTable::compile(&Snapshot { version: "1".into(), listeners: listeners.iter().map(listener).collect() })
+    }
+
+    #[test]
+    fn a_request_reaches_only_the_listener_its_host_is_for() {
+        let t = shared_port(&[
+            ("any", None),
+            ("wide", Some("*.example.com")),
+            ("narrow", Some("*.foo.example.com")),
+            ("exact", Some("abc.foo.example.com")),
+        ]);
+        assert_eq!(get(&t, "bar.com", "/"), Some("any"));
+        assert_eq!(get(&t, "bar.example.com", "/"), Some("wide"));
+        assert_eq!(get(&t, "bar.foo.example.com", "/"), Some("narrow"));
+        assert_eq!(get(&t, "ABC.foo.example.com:8080", "/"), Some("exact"));
+    }
+
+    #[test]
+    fn a_route_of_another_listener_does_not_catch_what_its_listener_leaves() {
+        let listener = |name: &str, hostname: Option<&str>, path: &str| Listener {
+            name: name.to_string(),
+            port: 80,
+            hostname: hostname.map(str::to_string),
+            tls: None,
+            routes: vec![Arc::new(route(name, hostname.as_slice(), vec![exact(path)]))],
+        };
+        let t = RoutingTable::compile(&Snapshot {
+            version: "1".into(),
+            listeners: vec![
+                listener("any", None, "/any"),
+                listener("wide", Some("*.example.com"), "/wide"),
+                listener("exact", Some("abc.example.com"), "/exact"),
+            ],
+        });
+        for (host, own) in [("bar.com", "/any"), ("bar.example.com", "/wide"), ("abc.example.com", "/exact")] {
+            for path in ["/any", "/wide", "/exact"] {
+                assert_eq!(get(&t, host, path).is_some(), path == own, "{host}{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_that_no_listener_of_a_shared_port_takes_has_no_route() {
+        let t = shared_port(&[("a", Some("a.test")), ("wide", Some("*.b.test"))]);
+        assert_eq!(get(&t, "a.test", "/"), Some("a"));
+        assert_eq!(get(&t, "x.b.test", "/"), Some("wide"));
+        assert_eq!(get(&t, "b.test", "/"), None);
+        assert_eq!(get(&t, "other.test", "/"), None);
+        assert_eq!(get(&t, "", "/"), None);
+    }
+
+    #[test]
+    fn a_request_for_another_listener_than_its_connection_is_misdirected() {
+        let t = shared_port(&[
+            ("any", None),
+            ("second", Some("second-example.org")),
+            ("wide", Some("*.wildcard.org")),
+            ("fourth", Some("fourth-example.wildcard.org")),
+        ]);
+        let cases = [
+            ("example.org", "example.org", false),
+            ("example.org", "second-example.org", true),
+            ("example.org", "unknown-example.org", false),
+            ("second-example.org", "second-example.org", false),
+            ("second-example.org", "Second-Example.org:443", false),
+            ("second-example.org", "example.org", true),
+            ("second-example.org", "unknown-example.org", true),
+            ("third-example.wildcard.org", "fifth-example.wildcard.org", false),
+            ("third-example.wildcard.org", "fourth-example.wildcard.org", true),
+            ("third-example.wildcard.org", "second-example.org", true),
+            ("third-example.wildcard.org", "unknown-example.org", true),
+            ("fourth-example.wildcard.org", "fourth-example.wildcard.org", false),
+            ("fourth-example.wildcard.org", "fifth-example.wildcard.org", true),
+        ];
+        for (server_name, host, misdirected) in cases {
+            assert_eq!(t.misdirected(80, server_name, host), misdirected, "{server_name} {host}");
+        }
+        assert!(!t.misdirected(81, "example.org", "second-example.org"));
+    }
+
+    #[test]
+    fn nothing_is_misdirected_where_no_listener_takes_the_host_or_one_has_the_port() {
+        let t = shared_port(&[("a", Some("a.test")), ("b", Some("b.test"))]);
+        assert!(t.misdirected(80, "a.test", "b.test"));
+        // No listener takes the host: the request has no route.
+        assert!(!t.misdirected(80, "a.test", "other.test"));
+
+        let alone = shared_port(&[("a", Some("a.test"))]);
+        assert!(!alone.misdirected(80, "a.test", "b.test"));
+        assert_eq!(get(&alone, "a.test", "/"), Some("a"));
+        assert_eq!(get(&alone, "b.test", "/"), None);
     }
 
     fn compiled(backends: Vec<Backend>) -> CompiledRoute {

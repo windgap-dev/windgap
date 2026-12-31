@@ -6,9 +6,13 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+### Breaking changes
+
+- **Listeners that share a port are isolated.** A request now reaches only the routes of the listener whose hostname fits its host best. Before, it could reach a route of any listener on that port. On HTTPS, a request for a host of another listener than the one its connection was made for now gets `421 Misdirected Request`, and the client opens a new connection for it. A port with one listener works as before. To upgrade, look at the Gateways with several listeners on one port: a route that was reached through a listener with a wider hostname, or with none, has to be attached to the listener that takes the request's host. Windgap passes the conformance tests of `GatewayHTTPListenerIsolation` and `GatewayHTTPSListenerDetectMisdirectedRequests`. See [docs/gateway-api.md](docs/gateway-api.md#listeners-that-share-a-port).
+
 ### Added
 
-- **Twelve more Gateway API features are named in the GatewayClass status**, so tools and the conformance suite see them: method matches, redirects of the scheme and the port, the redirect status codes 303, 307 and 308, a `parentRef` with a `port`, listeners on port 8080, WebSocket backends, named rules, and a Gateway address without a value. Windgap did all of this before and now passes the conformance tests for it: 35 tests of 19 extended features. See [docs/gateway-api.md](docs/gateway-api.md#conformance).
+- **Twelve more Gateway API features are named in the GatewayClass status**, so tools and the conformance suite see them: method matches, redirects of the scheme and the port, the redirect status codes 303, 307 and 308, a `parentRef` with a `port`, listeners on port 8080, WebSocket backends, named rules, and a Gateway address without a value. Windgap did all of this before and now passes the conformance tests for it. See [docs/gateway-api.md](docs/gateway-api.md#conformance).
 
 ## 0.2.0
 

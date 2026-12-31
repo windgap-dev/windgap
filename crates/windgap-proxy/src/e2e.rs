@@ -369,7 +369,13 @@ struct Secure {
 
 impl Secure {
     fn new() -> Self {
-        let made = rcgen::generate_simple_self_signed(vec!["secure.test".to_string()]).expect("a certificate");
+        Self::named(&["secure.test"])
+    }
+
+    /// A certificate for these names.
+    fn named(names: &[&str]) -> Self {
+        let names = names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let made = rcgen::generate_simple_self_signed(names).expect("a certificate");
         let mut trusted = rustls::RootCertStore::empty();
         trusted.add(made.cert.der().clone()).unwrap();
         let tls = windgap_core::Tls {
@@ -789,6 +795,96 @@ async fn an_https_listener_answers_with_the_gateways_certificate() {
 
     // No listener serves this name.
     assert!(secure.connect(&proxy, "other.test", &[]).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_for_another_https_listener_than_its_connection_gets_421() {
+    let first = Upstream::start(|_, _| Reply { body: b"first".to_vec(), ..reply(200) }).await;
+    let second = Upstream::start(|_, _| Reply { body: b"second".to_vec(), ..reply(200) }).await;
+    let secure = Secure::named(&["first.test", "second.test"]);
+    let listener = |name: &str, backend: &Upstream| Listener {
+        name: name.into(),
+        port: 443,
+        hostname: Some(format!("{name}.test")),
+        tls: Some(secure.tls.clone()),
+        routes: vec![Arc::new(Route { hostnames: vec![format!("{name}.test")], ..route("/", &[backend.addr]) })],
+    };
+    let snapshot =
+        Snapshot { version: "test".into(), listeners: vec![listener("first", &first), listener("second", &second)] };
+    let proxy = Proxy::start(snapshot, limits()).await;
+
+    let over_http1 = |host: &'static str| {
+        let (secure, proxy) = (&secure, &proxy);
+        async move {
+            let started = Instant::now();
+            let mut stream = secure.connect(proxy, "first.test", &[]).await.expect("a handshake");
+            let head = format!("GET / HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n");
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let got = read_to_close(&mut stream, started).await;
+            (got.status, got.body)
+        }
+    };
+    assert_eq!(over_http1("first.test").await, (200, b"first".to_vec()));
+    assert_eq!(over_http1("FIRST.test:443").await, (200, b"first".to_vec()));
+    assert_eq!(over_http1("second.test").await.0, 421);
+    // No listener takes this host.
+    assert_eq!(over_http1("other.test").await.0, 404);
+
+    let stream = secure.connect(&proxy, "second.test", &[b"h2"]).await.expect("a handshake");
+    let (client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
+    tokio::spawn(connection);
+    let over_http2 = |host: &'static str| {
+        let mut client = client.clone();
+        async move {
+            let head = http::Request::builder().uri(format!("https://{host}/")).body(()).unwrap();
+            let (answer, _) = client.send_request(head, true).unwrap();
+            let answer = answer.await.expect("an answer");
+            let (status, mut receiving) = (answer.status().as_u16(), answer.into_body());
+            let mut received = Vec::new();
+            while let Some(part) = receiving.data().await {
+                received.extend_from_slice(&part.expect("the body"));
+            }
+            (status, received)
+        }
+    };
+    assert_eq!(over_http2("second.test").await, (200, b"second".to_vec()));
+    assert_eq!(over_http2("first.test").await.0, 421);
+    // The connection goes on for its own listener.
+    assert_eq!(over_http2("second.test").await, (200, b"second".to_vec()));
+    assert_eq!((first.hits().len(), second.hits().len()), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_reaches_only_the_routes_of_its_hosts_listener() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let listener = |name: &str, hostname: Option<&str>| Listener {
+        name: name.into(),
+        port: 80,
+        hostname: hostname.map(str::to_string),
+        tls: None,
+        routes: vec![Arc::new(Route {
+            hostnames: hostname.iter().map(|host| host.to_string()).collect(),
+            ..route(&format!("/{name}"), &[backend.addr])
+        })],
+    };
+    let snapshot = Snapshot {
+        version: "test".into(),
+        listeners: vec![listener("any", None), listener("wide", Some("*.example.test"))],
+    };
+    let proxy = Proxy::start(snapshot, limits()).await;
+
+    let status = |host: &'static str, path: &'static str| {
+        let port = proxy.http();
+        async move {
+            let head = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n");
+            exchange(port, head.as_bytes()).await.status
+        }
+    };
+    assert_eq!(status("other.test", "/any").await, 200);
+    assert_eq!(status("other.test", "/wide").await, 404);
+    assert_eq!(status("a.example.test", "/wide").await, 200);
+    // The listener for every host does not take what another one has.
+    assert_eq!(status("a.example.test", "/any").await, 404);
 }
 
 /// The sockets that listen on a loopback port.

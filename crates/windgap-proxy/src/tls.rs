@@ -3,12 +3,16 @@
 //! Like the routing table, the store is replaced as a whole on every
 //! snapshot, so a certificate changes without a restart.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use arc_swap::ArcSwap;
+use async_trait::async_trait;
+use pingora::listeners::TlsAccept;
+use pingora::protocols::tls::TlsRef;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -112,6 +116,21 @@ impl fmt::Debug for Resolver {
 impl ResolvesServerCert for Resolver {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         self.certs.load().find(self.port, hello.server_name())
+    }
+}
+
+/// The server name a client asked for in its handshake, in lowercase.
+pub struct ServerName(pub String);
+
+/// Keeps a connection's server name for its requests: the gateway reads it
+/// to tell a request that came on a connection made for another listener.
+pub struct KeepServerName;
+
+#[async_trait]
+impl TlsAccept for KeepServerName {
+    async fn handshake_complete_callback(&self, tls: &TlsRef) -> Option<Arc<dyn Any + Send + Sync>> {
+        let name = tls.server_name()?;
+        Some(Arc::new(ServerName(name.to_ascii_lowercase())))
     }
 }
 
