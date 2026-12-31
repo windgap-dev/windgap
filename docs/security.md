@@ -61,8 +61,4 @@ Controller and proxies run as a non-root user with a read-only root filesystem, 
 
 ## Limits to know
 
-- **The pod check narrows who can read a Gateway's snapshot, it does not close the question.** Whoever may create tokens for the account `windgap-<gateway>` (`serviceaccounts/token`) can make one that names a running proxy pod, and the controller accepts it. Whoever may create pods there can still try a pod with made-up owners: Kubernetes deletes such a pod within moments, but it is a race. And as in every cluster, creating pods in a namespace is close to reading its Secrets. Treat a Gateway's namespace as one trust zone, which includes a certificate from another namespace that a `ReferenceGrant` lets the Gateway use.
-- **A token that was valid is trusted for up to 60 seconds** before the controller asks the API server again, and an open stream lasts until its maximum age.
-- **The proxy shows no client certificate.** Its identity is the token alone.
-- **Proxies are not limited in what they can connect to.** They need to reach any backend pod.
 - **Request bodies and client connections are not limited until you set a limit.** See [Limits](configuration.md#limits) for the three settings and for what Pingora limits by itself.
