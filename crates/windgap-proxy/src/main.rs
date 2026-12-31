@@ -139,8 +139,8 @@ struct Args {
     max_request_body_bytes: u64,
 
     /// Largest head of a request, in bytes: the request line and the
-    /// headers. A larger one gets 431. With 0, Pingora's limits hold: 1 MiB
-    /// for HTTP/1 and 64 KiB for HTTP/2.
+    /// headers. A larger one gets 431. With 0, and for HTTP/1 with any
+    /// value, Pingora's own limits hold.
     #[arg(long, env = "WINDGAP_MAX_REQUEST_HEADER_BYTES", default_value_t = 0)]
     max_request_header_bytes: u32,
 

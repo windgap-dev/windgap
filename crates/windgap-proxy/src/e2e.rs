@@ -1137,6 +1137,10 @@ async fn a_full_proxy_closes_new_connections() {
     drop((open, third));
 }
 
+/// What a failed check of Pingora's own limits asks for.
+const OWN_LIMITS: &str = "Pingora's own limits changed: correct \"Some limits hold without a setting\" in \
+                          docs/configuration.md and this test";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_proxys_own_limits_hold_without_a_setting() {
     let backend = Upstream::start(|_, _| reply(200)).await;
@@ -1148,13 +1152,13 @@ async fn the_proxys_own_limits_hold_without_a_setting() {
     // HTTP/1: 256 headers and a head of 1 MiB.
     let get = |path: &str, headers: String| request("GET", path, &format!("connection: close\r\n{headers}"), b"");
     let headers = |count: usize| (0..count).map(|n| format!("x-{n}: a\r\n")).collect::<String>();
-    assert_eq!(exchange(proxy.http(), &get("/many", headers(200))).await.status, 200);
-    assert_eq!(exchange(proxy.http(), &get("/more", headers(300))).await.status, 400);
+    assert_eq!(exchange(proxy.http(), &get("/many", headers(200))).await.status, 200, "{OWN_LIMITS}");
+    assert_eq!(exchange(proxy.http(), &get("/more", headers(300))).await.status, 400, "{OWN_LIMITS}");
     let long = |kib: usize| format!("x-long: {}\r\n", "a".repeat(kib * 1024));
-    assert_eq!(exchange(proxy.http(), &get("/long", long(1000))).await.status, 200);
-    assert_eq!(exchange(proxy.http(), &get("/longer", long(1100))).await.status, 400);
+    assert_eq!(exchange(proxy.http(), &get("/long", long(1000))).await.status, 200, "{OWN_LIMITS}");
+    assert_eq!(exchange(proxy.http(), &get("/longer", long(1100))).await.status, 400, "{OWN_LIMITS}");
 
-    // HTTP/2: 64 KiB of headers.
+    // HTTP/2: 64 KiB of headers, and 100 requests at a time on a connection.
     let stream = secure.connect(&proxy, "secure.test", &[b"h2"]).await.expect("a handshake");
     let (client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
     tokio::spawn(connection);
@@ -1163,9 +1167,33 @@ async fn the_proxys_own_limits_hold_without_a_setting() {
         let uri = format!("https://secure.test{path}");
         let head = http::Request::builder().uri(uri).header("x-long", "a".repeat(kib * 1024));
         let (answer, _) = client.send_request(head.body(()).unwrap(), true).unwrap();
-        assert_eq!(answer.await.expect("an answer").status().as_u16(), status, "{kib} KiB");
+        assert_eq!(answer.await.expect("an answer").status().as_u16(), status, "{kib} KiB: {OWN_LIMITS}");
     }
+    assert_eq!(client.current_max_send_streams(), 100, "{OWN_LIMITS}");
 
     let paths: Vec<String> = backend.hits().into_iter().map(|hit| hit.path).collect();
     assert_eq!(paths, ["/many", "/long", "/long"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_above_pingoras_holds_for_http2_only() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let secure = Secure::new();
+    let mut snapshot = secure.listener(vec![route("/", &[backend.addr])]);
+    snapshot.listeners.extend(http(vec![route("/", &[backend.addr])]).listeners);
+    let limits = Limits { request_header: Some(2 * 1024 * 1024), ..Limits::default() };
+    let proxy = Proxy::start_limited(snapshot, limits, 1).await;
+
+    // More than HTTP/2 takes without the setting.
+    let stream = secure.connect(&proxy, "secure.test", &[b"h2"]).await.expect("a handshake");
+    let (mut client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
+    tokio::spawn(connection);
+    let head = http::Request::builder().uri("https://secure.test/long").header("x-long", "a".repeat(150 * 1024));
+    let (answer, _) = client.send_request(head.body(()).unwrap(), true).unwrap();
+    assert_eq!(answer.await.expect("an answer").status().as_u16(), 200);
+
+    // Under the setting, over what Pingora reads of an HTTP/1 head.
+    let headers = format!("connection: close\r\nx-long: {}\r\n", "a".repeat(1100 * 1024));
+    assert_eq!(exchange(proxy.http(), &request("GET", "/longer", &headers, b"")).await.status, 400, "{OWN_LIMITS}");
+    assert_eq!(backend.hits().len(), 1);
 }

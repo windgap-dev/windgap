@@ -25,10 +25,6 @@ const DEFAULT_CPU_TARGET: u32 = 80;
 const DEFAULT_READ_BUFFER: u32 = 16 * 1024;
 /// The read buffers a proxy takes, in bytes.
 const READ_BUFFERS: std::ops::RangeInclusive<u32> = 4096..=1_048_576;
-/// The largest limit for the head of a request, in bytes. A proxy reads no
-/// more of an HTTP/1 request before it has the whole head.
-const MOST_HEADER_BYTES: u32 = 1_048_576;
-
 #[derive(CustomResource, Serialize, Deserialize, Clone, Debug, Default, PartialEq, JsonSchema)]
 #[kube(group = "gateway.windgap.dev", version = "v1alpha1", kind = "WindgapParameters", namespaced)]
 #[kube(plural = "windgapparameters", shortname = "wgp")]
@@ -211,10 +207,9 @@ pub struct Limits {
 
     /// Largest head of a request, in bytes: the request line and the
     /// headers. A request with a larger one gets 431. HTTP/2 adds 32 bytes
-    /// for each header when it counts. With 0, an HTTP/1 request may have a
-    /// head of 1 MiB and an HTTP/2 request one of 64 KiB. Up to 1048576.
+    /// for each header when it counts. With 0, and for HTTP/1 with any
+    /// value, Pingora's own limits hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(max = 1048576))]
     pub max_request_header_bytes: Option<u32>,
 
     /// Most client connections one proxy holds at a time. Another one is
@@ -462,12 +457,6 @@ pub fn resolve(layers: &[&WindgapParametersSpec]) -> Result<Settings, String> {
         return Err(format!("connection.readBufferBytes ({read_buffer_bytes}) must be from {least} to {most}"));
     }
     let limits = spec.limits.unwrap_or_default();
-    let request_header_bytes = limits.max_request_header_bytes.unwrap_or(0);
-    if request_header_bytes > MOST_HEADER_BYTES {
-        return Err(format!(
-            "limits.maxRequestHeaderBytes ({request_header_bytes}) must be at most {MOST_HEADER_BYTES}"
-        ));
-    }
     Ok(Settings {
         image: spec.image.unwrap_or_default(),
         scaling,
@@ -486,7 +475,7 @@ pub fn resolve(layers: &[&WindgapParametersSpec]) -> Result<Settings, String> {
         read_buffer_bytes,
         limits: ProxyLimits {
             request_body_bytes: limits.max_request_body_bytes.unwrap_or(0),
-            request_header_bytes,
+            request_header_bytes: limits.max_request_header_bytes.unwrap_or(0),
             connections: limits.max_connections.unwrap_or(0),
         },
         overlays,
@@ -633,10 +622,8 @@ mod tests {
             Ok(ProxyLimits { request_body_bytes: 0, request_header_bytes: 16384, connections: 10000 })
         );
         // More than a browser sends in one request, and more than 4 GiB.
-        let large = json!({"limits": {"maxRequestBodyBytes": 10_737_418_240_u64, "maxRequestHeaderBytes": 1_048_576}});
+        let large = json!({"limits": {"maxRequestBodyBytes": 10_737_418_240_u64}});
         assert_eq!(limits(&[large]).unwrap().request_body_bytes, 10_737_418_240);
-        let error = limits(&[json!({"limits": {"maxRequestHeaderBytes": 1_048_577}})]).unwrap_err();
-        assert!(error.contains("limits.maxRequestHeaderBytes"), "{error}");
     }
 
     #[test]

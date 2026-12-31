@@ -224,10 +224,9 @@ spec:
                     description: |-
                       Largest head of a request, in bytes: the request line and the
                       headers. A request with a larger one gets 431. HTTP/2 adds 32 bytes
-                      for each header when it counts. With 0, an HTTP/1 request may have a
-                      head of 1 MiB and an HTTP/2 request one of 64 KiB. Up to 1048576.
+                      for each header when it counts. With 0, and for HTTP/1 with any
+                      value, Pingora's own limits hold.
                     format: uint32
-                    maximum: 1048576.0
                     minimum: 0.0
                     nullable: true
                     type: integer

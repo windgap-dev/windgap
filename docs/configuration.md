@@ -124,7 +124,7 @@ A proxy limits neither the size of a request nor the number of its connections u
 | Field | What it limits | The client gets |
 |---|---|---|
 | `maxRequestBodyBytes` | The body of one request | `413` |
-| `maxRequestHeaderBytes` | The head of one request: the request line and all its headers. At most 1048576 | `431` |
+| `maxRequestHeaderBytes` | The head of one request: the request line and all its headers | `431` |
 | `maxConnections` | The client connections one proxy holds at a time | The connection is closed |
 
 ```yaml
@@ -141,7 +141,7 @@ spec:
 
 Things to know:
 
-- **Some limits hold without a setting.** They come from Pingora. An HTTP/1 request with a head over 1 MiB, or with more than 256 headers, gets `400`. An HTTP/2 request with more than 64 KiB of headers gets `431`, and an HTTP/2 connection carries at most 100 requests at a time. `maxRequestHeaderBytes` replaces the 64 KiB of HTTP/2. The others have no setting.
+- **Some limits hold without a setting.** They come from Pingora. An HTTP/1 request with a head over 1 MiB, or with more than 256 headers, gets `400`. An HTTP/2 request with more than 64 KiB of headers gets `431`, and an HTTP/2 connection carries at most 100 requests at a time. `maxRequestHeaderBytes` replaces the 64 KiB of HTTP/2, with a lower or a higher value. The others have no setting, so an HTTP/1 head over 1 MiB gets `400` whatever you set.
 - **A body with a `Content-Length` over the limit never reaches a backend.** A body without one, sent in chunks or over HTTP/2, is counted while it passes. The backend has then received the start of the request, but not its end.
 - **The data of a WebSocket is not counted** as a body.
 - **HTTP/1 and HTTP/2 count a head differently.** For HTTP/1 it is the bytes the client sent. For HTTP/2 it is the bytes of every header's name and value, plus 32 for each header.
