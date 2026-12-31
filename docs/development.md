@@ -19,6 +19,7 @@ cargo test -p windgap-core
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) | Every pull request and push to `main`, and once a day | Format, clippy and tests on amd64 and arm64, chart lint, the check of the version and the changelog, a check of the workflows and the shell scripts, the cluster tests with the conformance suite, a scan of the built images, and `cargo deny`. The image build reads the layer with the compiled dependencies from the cache of GitHub Actions, which the runs on `main` write |
 | [`security.yml`](../.github/workflows/security.yml) | Every pull request and push to `main`, and once a week | Trivy on the repository, CodeQL, a review of new dependencies, the OpenSSF Scorecard, and a scan of the released images |
+| [`coverage.yml`](../.github/workflows/coverage.yml) | Every pull request from a branch of this repository and every push to `main` | The tests of the crates in `crates/` again, built to count the lines they run, and the upload of that report to GitHub. A comment on the pull request compares its line coverage with `main`. See [Coverage](#coverage) |
 | [`pull-request.yml`](../.github/workflows/pull-request.yml) | Every pull request, also when its title or description changes | The title, the branch name and, from a fork, the linked issue, as [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests) asks |
 | [`label.yml`](../.github/workflows/label.yml) | Every pull request from a branch of this repository, also when its title changes | The labels that the title asks for |
 | [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml` while the images build, then the version tags, the signatures, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
@@ -35,6 +36,7 @@ cargo test -p windgap-core
 | Actions | The workflows, by commit | One for all |
 | Base images | The Dockerfiles, by digest | One for all rebuilt images, one for each new version |
 | k3d and Task, with a checksum each | `.github/workflows/ci.yml` | One for each tool |
+| `cargo-llvm-cov`, with a checksum | `.github/workflows/coverage.yml` | One |
 | Trivy, with a checksum for each platform | `.github/actions/trivy/action.yml` | One |
 | `cargo-auditable`, `cargo-chef` and `cargo-about`, with a checksum for each platform | `deploy/Dockerfile` | One for each tool |
 | `actionlint` and `zizmor` | `.github/workflows/ci.yml` | One for each tool |
@@ -82,6 +84,20 @@ task conformance -- -run-test=HTTPRouteWeight
 The suite runs as a pod because it sends requests to Gateway addresses, which are reachable only inside the cluster network. The task switches the proxy Services to `ClusterIP`; `task dev:deploy` switches them back.
 
 `ListenerSet` is claimed only where the cluster has the kind. The suite skips the tests of the features Windgap does not claim.
+
+## Coverage
+
+The `Coverage` workflow measures which lines the tests run and uploads the report to GitHub. GitHub shows it under the repository's "Security and quality" tab, and a comment on a pull request compares its line coverage with `main`. A pull request from a fork gets no report: it has no right to upload one.
+
+To see the lines yourself, with [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov):
+
+```sh
+rustup component add llvm-tools
+cargo install cargo-llvm-cov --locked
+cargo llvm-cov --workspace --exclude windgap-bench --html    # the report is in target/llvm-cov/html
+```
+
+The number is for the crates in `crates/`, and says what `cargo test` runs of them. The tests that need a cluster, the conformance suite among them, are not part of it, and neither is the benchmark tool.
 
 ## Benchmark
 

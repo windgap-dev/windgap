@@ -118,6 +118,7 @@ Security, under Settings > Advanced Security:
 - **Dependabot alerts: on.** Dependabot security updates: off. Renovate reads the alerts and opens the pull request that fixes one.
 - **Secret scanning and push protection: on.**
 - **Code scanning default setup: off.** The `Security` workflow runs CodeQL itself.
+- **Code quality: on, with AI findings off.** It is what takes the coverage reports of the `Coverage` workflow. Its own analysis does not cover Rust, and the AI findings are billed.
 
 A ruleset for the default branch:
 
