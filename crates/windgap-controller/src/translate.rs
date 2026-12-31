@@ -1918,6 +1918,34 @@ pub mod tests {
     }
 
     #[test]
+    fn a_parent_ref_port_picks_the_listeners_of_that_port() {
+        let mut w = world(vec![
+            route("on-80", json!({"parentRefs": [{"name": "edge", "port": 80}]})),
+            route("on-8080", json!({"parentRefs": [{"name": "edge", "port": 8080}]})),
+            route("section-and-port", json!({"parentRefs": [{"name": "edge", "sectionName": "http", "port": 8080}]})),
+            route("no-such-port", json!({"parentRefs": [{"name": "edge", "port": 9000}]})),
+        ]);
+        w.gateways = vec![gateway(json!([
+            {"name": "http", "port": 80, "protocol": "HTTP"},
+            {"name": "other", "port": 8080, "protocol": "HTTP"},
+        ]))];
+        let out = translate(&w, CONTROLLER);
+
+        let mut reasons: Vec<(String, &str)> =
+            out.routes.iter().map(|plan| (plan.route.name_any(), reason(&plan.parents[0].accepted))).collect();
+        reasons.sort_unstable();
+        let wanted = [
+            ("no-such-port", "NoMatchingParent"),
+            ("on-80", "ok"),
+            ("on-8080", "ok"),
+            ("section-and-port", "NoMatchingParent"),
+        ];
+        assert_eq!(reasons, wanted.map(|(name, reason)| (name.to_string(), reason)));
+        let attached: Vec<i32> = out.gateways[0].listeners.iter().map(|l| l.attached_routes).collect();
+        assert_eq!(attached, [1, 1]);
+    }
+
+    #[test]
     fn timeouts_and_retries_of_a_rule_reach_the_proxy() {
         let rule = |extra: Value| {
             let mut rule = json!({"backendRefs": [{"name": "web", "port": 80}]});

@@ -4,9 +4,18 @@ Windgap implements the [Gateway API](https://gateway-api.sigs.k8s.io/) v1.7, sta
 
 ## Conformance
 
-Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 21 tests of the seven extended features it supports:
+Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 35 tests of the 19 extended features it supports:
 
-`GatewayInfrastructure`, `HTTPRouteRequestTimeout`, `HTTPRouteBackendTimeout`, `HTTPRouteResponseHeaderModification`, `HTTPRouteRetryCodes`, `HTTPRouteRetryConnectionError` and `ListenerSet`.
+| Area | Extended features |
+|---|---|
+| Gateways | `GatewayAddressEmpty`, `GatewayInfrastructure`, `GatewayPort8080`, `ListenerSet` |
+| Route attachment and matching | `HTTPRouteDestinationPortMatching`, `HTTPRouteMethodMatching`, `HTTPRouteNamedRouteRule`, `HTTPRouteParentRefPort` |
+| Redirects | `HTTPRouteSchemeRedirect`, `HTTPRoutePortRedirect`, `HTTPRoute303RedirectStatusCode`, `HTTPRoute307RedirectStatusCode`, `HTTPRoute308RedirectStatusCode` |
+| Header changes | `HTTPRouteResponseHeaderModification` |
+| Timeouts and retries | `HTTPRouteBackendTimeout`, `HTTPRouteRequestTimeout`, `HTTPRouteRetryCodes`, `HTTPRouteRetryConnectionError` |
+| Backends | `HTTPRouteBackendProtocolWebSocket` |
+
+The GatewayClass names these features in `status.supportedFeatures`.
 
 CI runs the suite on every change. To run it yourself, see [Development](development.md#conformance).
 
@@ -17,10 +26,10 @@ CI runs the suite on every change. To run it yourself, see [Development](develop
 | Listeners | `HTTP`, and `HTTPS` with TLS terminated at the proxy (HTTP/2 and HTTP/1.1). Several listeners can share a port with different hostnames |
 | ListenerSets | Listeners that other namespaces add to a Gateway whose `allowedListeners` takes them, each with its own hostname and certificate. See [ListenerSets](#listenersets) |
 | Certificates | A `kubernetes.io/tls` Secret per listener, also in another namespace with a `ReferenceGrant`. The first `certificateRef` is served |
-| Route attachment | `allowedRoutes` by namespace (`Same`, `All`, `Selector`) and by kind |
-| Route matching | Hostnames (exact and wildcard), path (`Exact`, `PathPrefix`, `RegularExpression`), method, headers (`Exact`). An expression has to match the whole path, in the syntax of Rust's [`regex`](https://docs.rs/regex/latest/regex/#syntax): no look-around and no backreferences |
-| Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, `RequestRedirect` (scheme, hostname, port, status code) |
-| Backends | `Service`, also in another namespace with a `ReferenceGrant`, weights |
+| Route attachment | `allowedRoutes` by namespace (`Same`, `All`, `Selector`) and by kind. A `parentRef` can name one listener with `sectionName`, or the listeners of one port with `port` |
+| Route matching | Hostnames (exact and wildcard), path (`Exact`, `PathPrefix`, `RegularExpression`), method, headers (`Exact`). An expression has to match the whole path, in the syntax of Rust's [`regex`](https://docs.rs/regex/latest/regex/#syntax): no look-around and no backreferences. A rule can have a `name` |
+| Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, `RequestRedirect` (scheme, hostname, port, and the status codes 301, 302, 303, 307 and 308) |
+| Backends | `Service`, also in another namespace with a `ReferenceGrant`, weights. WebSocket upgrades, also to a Service port with `appProtocol: kubernetes.io/ws` |
 | Proxy settings | `WindgapParameters` for a GatewayClass or for one Gateway: replicas or autoscaling, resources, timeouts, shutdown times, the read buffer, Service and pod settings, and overlays for everything else. See [Gateway settings](configuration.md) |
 | Timeouts | Per Gateway, with defaults: idle connections, slow clients, backend connect and slow backends. See [Timeouts](configuration.md#timeouts). Per route rule: `timeouts.request` and `timeouts.backendRequest`. See [Route timeouts and retries](#route-timeouts-and-retries) |
 | Retries | `retry` on a route rule: `attempts`, `codes` and `backoff`. A new try goes to another backend pod when there is one |
@@ -31,6 +40,9 @@ CI runs the suite on every change. To run it yourself, see [Development](develop
 ## Roadmap
 
 - `TLS` listeners (passthrough), client certificates, TLS to backends
+- Listener isolation: where listeners share a port, a request reaches only the routes of the listener whose hostname fits it best. Today it can reach a route of another listener on that port. With it, `421` for a request on an HTTPS connection that was opened for another listener
+- Precedence between routes by the hostnames they were written with, where a listener's hostname narrows them
+- Addresses that a Gateway asks for in `spec.addresses`
 - Other filters: URL rewrites, redirects that change the path, mirrors, CORS, and filters on a `backendRef`
 - Regular expression matches of headers, and query parameter matches
 - `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`
