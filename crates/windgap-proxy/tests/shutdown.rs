@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::{Stream, StreamExt};
 use tonic::{Request, Response, Status};
-use windgap_core::{Backend, HeaderModifier, Listener, PathMatch, Route, RouteMatch, Snapshot, Timeouts};
+use windgap_core::{Backend, Listener, Route, RouteMatch, Snapshot};
 use windgap_proto::v1alpha1 as pb;
 use windgap_proto::v1alpha1::config_discovery_server::{ConfigDiscovery, ConfigDiscoveryServer};
 
@@ -42,14 +42,15 @@ impl ConfigDiscovery for Controller {
 async fn controller(backend: SocketAddr) -> SocketAddr {
     let route = Route {
         name: "default/all/0".into(),
-        hostnames: vec![],
-        matches: vec![RouteMatch { path: PathMatch::Prefix("/".into()), method: None, headers: vec![] }],
-        request_headers: HeaderModifier::default(),
-        response_headers: HeaderModifier::default(),
-        redirect: None,
-        backends: vec![Backend { name: "backend".into(), weight: 1, resolved: true, endpoints: vec![backend] }],
-        timeouts: Timeouts::default(),
-        retry: None,
+        matches: vec![RouteMatch::default()],
+        backends: vec![Backend {
+            name: "backend".into(),
+            weight: 1,
+            resolved: true,
+            endpoints: vec![backend],
+            ..Backend::default()
+        }],
+        ..Route::default()
     };
     let listener = Listener { name: "http".into(), port: 80, hostname: None, tls: None, routes: vec![route.into()] };
     let snapshot = Snapshot { version: "v1".into(), listeners: vec![listener] };

@@ -4,16 +4,19 @@ Windgap implements the [Gateway API](https://gateway-api.sigs.k8s.io/) v1.7, sta
 
 ## Conformance
 
-Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 37 tests of the 21 extended features it supports:
+Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 49 tests of the 32 extended features it supports:
 
 | Area | Extended features |
 |---|---|
 | Gateways | `GatewayAddressEmpty`, `GatewayHTTPListenerIsolation`, `GatewayHTTPSListenerDetectMisdirectedRequests`, `GatewayInfrastructure`, `GatewayPort8080`, `ListenerSet` |
-| Route attachment and matching | `HTTPRouteDestinationPortMatching`, `HTTPRouteMethodMatching`, `HTTPRouteNamedRouteRule`, `HTTPRouteParentRefPort` |
-| Redirects | `HTTPRouteSchemeRedirect`, `HTTPRoutePortRedirect`, `HTTPRoute303RedirectStatusCode`, `HTTPRoute307RedirectStatusCode`, `HTTPRoute308RedirectStatusCode` |
-| Header changes | `HTTPRouteResponseHeaderModification` |
+| Route attachment and matching | `HTTPRouteDestinationPortMatching`, `HTTPRouteMethodMatching`, `HTTPRouteNamedRouteRule`, `HTTPRouteParentRefPort`, `HTTPRouteQueryParamMatching` |
+| Redirects | `HTTPRouteSchemeRedirect`, `HTTPRoutePortRedirect`, `HTTPRoutePathRedirect`, `HTTPRoute303RedirectStatusCode`, `HTTPRoute307RedirectStatusCode`, `HTTPRoute308RedirectStatusCode` |
+| Rewrites | `HTTPRouteHostRewrite`, `HTTPRoutePathRewrite`, `HTTPRouteBackendURLRewrite` |
+| Header changes | `HTTPRouteResponseHeaderModification`, `HTTPRouteBackendRequestHeaderModification` |
 | Timeouts and retries | `HTTPRouteBackendTimeout`, `HTTPRouteRequestTimeout`, `HTTPRouteRetryCodes`, `HTTPRouteRetryConnectionError` |
-| Backends | `HTTPRouteBackendProtocolWebSocket` |
+| CORS | `HTTPRouteCORS` |
+| Mirrors | `HTTPRouteRequestMirror`, `HTTPRouteRequestMultipleMirrors`, `HTTPRouteRequestPercentageMirror` |
+| Backends | `HTTPRouteBackendProtocolH2C`, `HTTPRouteBackendProtocolWebSocket` |
 
 The GatewayClass names these features in `status.supportedFeatures`.
 
@@ -23,13 +26,14 @@ CI runs the suite on every change. To run it yourself, see [Development](develop
 
 | Area | Supported |
 |---|---|
-| Listeners | `HTTP`, and `HTTPS` with TLS terminated at the proxy (HTTP/2 and HTTP/1.1). Several listeners can share a port with different hostnames: each request goes to one of them. See [Listeners that share a port](#listeners-that-share-a-port) |
+| Listeners | `HTTP` (HTTP/1.1, and HTTP/2 from a client that starts with it), and `HTTPS` with TLS terminated at the proxy (HTTP/2 and HTTP/1.1). Several listeners can share a port with different hostnames: each request goes to one of them. See [Listeners that share a port](#listeners-that-share-a-port) |
 | ListenerSets | Listeners that other namespaces add to a Gateway whose `allowedListeners` takes them, each with its own hostname and certificate. See [ListenerSets](#listenersets) |
 | Certificates | A `kubernetes.io/tls` Secret per listener, also in another namespace with a `ReferenceGrant`. The first `certificateRef` is served |
 | Route attachment | `allowedRoutes` by namespace (`Same`, `All`, `Selector`) and by kind. A `parentRef` can name one listener with `sectionName`, or the listeners of one port with `port` |
-| Route matching | Hostnames (exact and wildcard), path (`Exact`, `PathPrefix`, `RegularExpression`), method, headers (`Exact`). An expression has to match the whole path, in the syntax of Rust's [`regex`](https://docs.rs/regex/latest/regex/#syntax): no look-around and no backreferences. A rule can have a `name` |
-| Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, `RequestRedirect` (scheme, hostname, port, and the status codes 301, 302, 303, 307 and 308) |
-| Backends | `Service`, also in another namespace with a `ReferenceGrant`, weights. WebSocket upgrades, also to a Service port with `appProtocol: kubernetes.io/ws` |
+| Route matching | Hostnames (exact and wildcard), path (`Exact`, `PathPrefix`, `RegularExpression`), method, headers (`Exact`), query parameters (`Exact`). An expression has to match the whole path, in the syntax of Rust's [`regex`](https://docs.rs/regex/latest/regex/#syntax): no look-around and no backreferences. A rule can have a `name` |
+| Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, `RequestRedirect` (scheme, hostname, port, path, and the status codes 301, 302, 303, 307 and 308), `URLRewrite` (hostname and path), `CORS`, `RequestMirror`. See [Rewrites and new paths](#rewrites-and-new-paths), [CORS](#cors) and [Mirrors](#mirrors) |
+| Filters on a `backendRef` | `RequestHeaderModifier`, `ResponseHeaderModifier` and `URLRewrite`, for the requests that go to that backend |
+| Backends | `Service`, also in another namespace with a `ReferenceGrant`, weights. WebSocket upgrades, also to a Service port with `appProtocol: kubernetes.io/ws`. HTTP/2 without TLS to a Service port with `appProtocol: kubernetes.io/h2c` |
 | Proxy settings | `WindgapParameters` for a GatewayClass or for one Gateway: replicas or autoscaling, resources, timeouts, shutdown times, the read buffer, Service and pod settings, and overlays for everything else. See [Gateway settings](configuration.md) |
 | Timeouts | Per Gateway, with defaults: idle connections, slow clients, backend connect and slow backends. See [Timeouts](configuration.md#timeouts). Per route rule: `timeouts.request` and `timeouts.backendRequest`. See [Route timeouts and retries](#route-timeouts-and-retries) |
 | Retries | `retry` on a route rule: `attempts`, `codes` and `backoff`. A new try goes to another backend pod when there is one |
@@ -42,8 +46,8 @@ CI runs the suite on every change. To run it yourself, see [Development](develop
 - `TLS` listeners (passthrough), client certificates, TLS to backends
 - Precedence between routes by the hostnames they were written with (`GatewayRouteHostnameIntersectionPrecedence`). Today, where a listener's hostname narrows a route's hostname, the narrowed hostname decides which route is more specific
 - Addresses that a Gateway asks for in `spec.addresses`
-- Other filters: URL rewrites, redirects that change the path, mirrors, CORS, and filters on a `backendRef`
-- Regular expression matches of headers, and query parameter matches
+- Regular expression matches of headers and of query parameters
+- Mirrors of requests with a body of any size. Today a request with a body over 64 KB is not mirrored
 - `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`
 - Health checks of backends
 - Client certificates on the config stream between proxy and controller
@@ -103,6 +107,125 @@ Things to know:
 - **The Gateway's listeners come first, then the oldest ListenerSet.** A listener that wants a port and hostname that an earlier one has is not served, and its status says `Conflicted` with `HostnameConflict` or `ProtocolConflict`. A ListenerSet is accepted while at least one of its listeners is served.
 - **The proxies are the Gateway's.** A ListenerSet adds no pods, and a port that no listener had before rolls the Gateway's proxies once.
 - **The cluster needs the `ListenerSet` kind** (`gateway.networking.k8s.io/v1`). The controller looks for it when it starts: restart the controller after installing the CRD.
+
+## Rewrites and new paths
+
+A `URLRewrite` filter changes the host or the path of a request before it goes to the backend. A `RequestRedirect` filter can send the client to another path. Both name the new path in one of two ways:
+
+| `path.type` | The new path |
+|---|---|
+| `ReplaceFullPath` | The value, whatever the request's path was |
+| `ReplacePrefixMatch` | The value in place of the prefix that the rule matched. The rest of the path stays |
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop
+spec:
+  parentRefs: [{name: edge}]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /shop}}]
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            hostname: shop.internal
+            path: {type: ReplacePrefixMatch, replacePrefixMatch: /v2}
+      backendRefs: [{name: shop, port: 80}]
+```
+
+Here a request for `/shop/cart?id=7` reaches the backend as `/v2/cart?id=7` with the host `shop.internal`.
+
+Things to know:
+
+- **The query string is kept**, in a rewrite and in a redirect.
+- **`ReplacePrefixMatch` needs path prefix matches.** A rule that uses it with an `Exact` or `RegularExpression` match rejects the route with `UnsupportedValue`. A rule without a match has the prefix `/`.
+- **A prefix replaced with `/` or with nothing leaves the rest of the path.** With the prefix `/shop` and the value `/`, `/shop/cart` becomes `/cart` and `/shop` becomes `/`.
+- **A rule has a redirect or a rewrite, not both.**
+- **A `URLRewrite` on a `backendRef` is for the requests that go to that backend.** What it names goes before the same part of the rule's rewrite: a backend can change the path while the rule changes the host.
+- **Header changes on a `backendRef` come after the rule's own**, so a backend can set a header that the rule set as well.
+- **Query parameters match by name and value, both exactly.** When a request has a parameter more than once, its first value counts.
+
+## CORS
+
+A `CORS` filter lets pages of other origins read the answers of a rule. The proxy answers the browser's preflight requests by itself and adds the CORS headers to the backend's answers:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+spec:
+  parentRefs: [{name: edge}]
+  rules:
+    - filters:
+        - type: CORS
+          cors:
+            allowOrigins: ["https://app.example.com", "https://*.example.org"]
+            allowMethods: [GET, PUT]
+            allowHeaders: [Authorization]
+            exposeHeaders: [X-Request-Id]
+            allowCredentials: true
+            maxAge: 600
+      backendRefs: [{name: api, port: 80}]
+```
+
+Things to know:
+
+- **A preflight does not reach the backend.** An `OPTIONS` request with `Origin` and `Access-Control-Request-Method` gets `204` from the proxy. Every other request goes to the backend.
+- **An origin that is not allowed gets no CORS headers**, on a preflight and on an answer. The request itself is still served: it is the browser that keeps the page from reading the answer.
+- **`Access-Control-Allow-Origin` is the origin of the request**, never `*`, also where `allowOrigins` is `*`. Answers of the rule get `Vary: Origin`, so that a cache keeps them apart.
+- **`*.` in an origin stands for one or more names**: `https://*.example.org` allows `https://a.example.org` and `https://a.b.example.org`, and not `https://example.org`. The scheme and the port have to be the same. An origin without a port has the port of its scheme.
+- **`*` in `allowMethods` or `allowHeaders` allows what the preflight asks for.** `*` in `exposeHeaders` is sent as it is, or as the names of the answer's headers when `allowCredentials` is set, because a browser takes no `*` then.
+- **The filter's headers replace the ones a backend sets** for an allowed origin.
+- **An answer that the proxy makes itself has no CORS headers**: a `503` without a backend pod or a `504` after a timeout, for example. A page of another origin sees a failed request and not the status.
+
+## Mirrors
+
+A `RequestMirror` filter sends a copy of a rule's requests to another Service. The client gets the answer of the rule's backend. What the mirror answers is dropped:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: orders
+spec:
+  parentRefs: [{name: edge}]
+  rules:
+    - filters:
+        - type: RequestMirror
+          requestMirror:
+            backendRef: {name: orders-next, port: 80}
+            percent: 10
+      backendRefs: [{name: orders, port: 80}]
+```
+
+Things to know:
+
+- **A request does not wait for its copy.** A mirror that is slow, down or answering with errors changes nothing for the client.
+- **`percent` or `fraction` copies a share of the requests**, and a rule can have several mirrors, each with its own share. Without either, every request is copied.
+- **A copy is the request as the rule changes it**: with the rule's `RequestHeaderModifier` and `URLRewrite`. Filters of a `backendRef` are not applied to it.
+- **A request body is copied up to 64 KB.** A request with a larger body is not mirrored. A WebSocket is not mirrored either.
+- **A mirror that falls behind gets fewer copies.** The copies that wait for a mirror are limited, and the ones over the limit are not sent.
+- **The Gateway's `backendConnectSeconds` and `backendSeconds` hold for a mirror too.** Route timeouts and retries do not: a copy is sent once.
+- **A mirror in another namespace needs a `ReferenceGrant`**, like a backend. A mirror that is not found gets nothing, the route says so in `ResolvedRefs`, and its requests are still served.
+
+## HTTP/2 without TLS
+
+A Service port with `appProtocol: kubernetes.io/h2c` gets HTTP/2 from the first byte, without an upgrade from HTTP/1.1:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: grpc-web
+spec:
+  selector: {app: grpc-web}
+  ports:
+    - {name: http, port: 80, targetPort: 8080, appProtocol: kubernetes.io/h2c}
+```
+
+The proxy translates between the two versions, so the client can speak either. On an `HTTP` listener a client can also start with HTTP/2 right away ("prior knowledge"). The `Upgrade: h2c` header of HTTP/1.1 is not supported: it was removed from HTTP/2.
 
 ## Route timeouts and retries
 

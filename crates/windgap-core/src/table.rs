@@ -6,9 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use http::{HeaderMap, Method};
 
+use crate::cors::CorsPolicy;
 use crate::host::{HostPattern, normalize_host};
 use crate::patch::Patch;
-use crate::snapshot::{HeaderModifier, PathMatch, Redirect, Retry, Route, RouteMatch, Snapshot, Timeouts, path_regex};
+use crate::snapshot::{
+    Backend, BackendProtocol, HeaderModifier, PathMatch, PathModifier, Redirect, Retry, Route, RouteMatch, Snapshot,
+    Timeouts, path_regex,
+};
 
 /// The parts of a request that routing looks at.
 pub struct RequestView<'a> {
@@ -17,7 +21,17 @@ pub struct RequestView<'a> {
     pub method: &'a Method,
     /// Path without the query string.
     pub path: &'a str,
+    /// The query string without the `?`.
+    pub query: Option<&'a str>,
     pub headers: &'a HeaderMap,
+}
+
+/// The route for a request, with the place in the route of the match that
+/// the request met, see [`CompiledRoute::matched`].
+#[derive(Debug, Clone, Copy)]
+pub struct Found<'a> {
+    pub route: &'a Arc<CompiledRoute>,
+    pub matcher: usize,
 }
 
 /// A [`Snapshot`] compiled for lookups. Immutable: a change makes a new
@@ -159,6 +173,7 @@ struct Rank {
     path: (u8, Reverse<usize>),
     any_method: bool,
     headers: Reverse<usize>,
+    query: Reverse<usize>,
     listener: u32,
     label: u64,
     hostname: u32,
@@ -257,7 +272,7 @@ impl RoutingTable {
     /// The most specific route matching the request on a Gateway port.
     /// Where listeners share the port, only the routes of the listener the
     /// request's host is for count.
-    pub fn find(&self, port: u16, req: &RequestView<'_>) -> Option<&Arc<CompiledRoute>> {
+    pub fn find(&self, port: u16, req: &RequestView<'_>) -> Option<Found<'_>> {
         let host = normalize_host(req.host);
         let port = self.ports.get(&port)?;
         let listener = match &port.listeners {
@@ -268,7 +283,7 @@ impl RoutingTable {
         // An exact hostname outranks every wildcard, whatever the path.
         let exact = port.exact.get(&host).iter().find(|e| fits(e));
         let entry = exact.or_else(|| port.rest.iter().find(|e| e.host.matches(&host) && fits(e)));
-        entry.map(|e| &e.route)
+        entry.map(|e| Found { route: &e.route, matcher: e.rank.matcher as usize })
     }
 
     /// Whether a request for `host` came on a connection that was made for
@@ -337,6 +352,7 @@ fn entries(route: &Arc<Route>, listener: u32, label: u64) -> Vec<Entry> {
                 path,
                 any_method: matcher.method.is_none(),
                 headers: Reverse(matcher.headers.len()),
+                query: Reverse(matcher.query.len()),
                 listener,
                 label,
                 hostname: hostname as u32,
@@ -425,6 +441,7 @@ impl Entry {
                 .headers
                 .iter()
                 .all(|h| req.headers.get_all(&h.name).iter().any(|v| v.as_bytes() == h.value.as_bytes()))
+            && matcher.query.iter().all(|q| q.matches(req.query.unwrap_or_default()))
     }
 }
 
@@ -443,7 +460,8 @@ fn prefix_matches(prefix: &str, path: &str) -> bool {
 /// What to do with a request that matched a route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
-    Endpoint(SocketAddr),
+    /// An endpoint, and the place of its backend in the route.
+    Endpoint(SocketAddr, usize),
     /// The chosen backend has no ready endpoint: answer 503.
     NoEndpoints,
     /// The chosen backend is unresolved, or the route has none: answer 500.
@@ -458,6 +476,9 @@ pub struct CompiledRoute {
     cursor: AtomicU64,
     /// For each backend, whose turn it is among its endpoints.
     turns: Vec<AtomicU64>,
+    cors: Option<CorsPolicy>,
+    /// For each mirror, the requests it has seen and the copies it got.
+    mirrored: Vec<(AtomicU64, AtomicU64)>,
 }
 
 impl CompiledRoute {
@@ -466,6 +487,8 @@ impl CompiledRoute {
             total_weight: route.backends.iter().map(|b| u64::from(b.weight)).sum(),
             cursor: AtomicU64::new(0),
             turns: route.backends.iter().map(|_| AtomicU64::new(0)).collect(),
+            cors: route.cors.as_ref().map(CorsPolicy::new),
+            mirrored: route.mirrors.iter().map(|_| Default::default()).collect(),
             route: route.clone(),
         }
     }
@@ -487,8 +510,58 @@ impl CompiledRoute {
         self.route.redirect.as_ref()
     }
 
+    /// The match at a place that [`Found`] names.
+    pub fn matched(&self, place: usize) -> Option<&RouteMatch> {
+        self.route.matches.get(place)
+    }
+
+    /// The host and the path for a request on its way to the backend at
+    /// `place`: what the backend's own rewrite names, or else the route's.
+    pub fn rewrite(&self, place: Option<usize>) -> (Option<&str>, Option<&PathModifier>) {
+        let own = place.and_then(|place| self.backend(place)).and_then(|backend| backend.rewrite.as_ref());
+        let rewrites = || own.into_iter().chain(&self.route.rewrite);
+        let hostname = rewrites().find_map(|rewrite| rewrite.hostname.as_deref());
+        (hostname, rewrites().find_map(|rewrite| rewrite.path.as_ref()))
+    }
+
+    /// The backend at a place that [`Pick::Endpoint`] names.
+    pub fn backend(&self, place: usize) -> Option<&Backend> {
+        self.route.backends.get(place)
+    }
+
     pub fn timeouts(&self) -> Timeouts {
         self.route.timeouts
+    }
+
+    /// Set when the route answers what a browser asks about other origins.
+    pub fn cors(&self) -> Option<&CorsPolicy> {
+        self.cors.as_ref()
+    }
+
+    /// Whether the route has backends that get copies of its requests.
+    pub fn has_mirrors(&self) -> bool {
+        !self.route.mirrors.is_empty()
+    }
+
+    /// Where the copies of one request go: an endpoint of each mirror whose
+    /// turn it is. Call it once for a request.
+    pub fn mirrors(&self) -> Vec<(SocketAddr, BackendProtocol)> {
+        let mirrors = self.route.mirrors.iter().zip(&self.mirrored);
+        mirrors
+            .filter_map(|(mirror, (seen, copied))| {
+                if mirror.denominator == 0 || mirror.endpoints.is_empty() {
+                    return None;
+                }
+                // The share is exact over every `denominator` requests.
+                let (share, of) = (u64::from(mirror.numerator), u64::from(mirror.denominator));
+                let turn = seen.fetch_add(1, Ordering::Relaxed) % of;
+                if (turn + 1) * share / of == turn * share / of {
+                    return None;
+                }
+                let n = copied.fetch_add(1, Ordering::Relaxed) as usize;
+                Some((mirror.endpoints[n % mirror.endpoints.len()], mirror.protocol))
+            })
+            .collect()
     }
 
     /// Set when a try at a backend that fails is made again.
@@ -503,7 +576,7 @@ impl CompiledRoute {
         // Enough turns to pass every endpoint of a small backend.
         for _ in 0..8 {
             match pick {
-                Pick::Endpoint(addr) if tried.contains(&addr) => pick = self.pick(),
+                Pick::Endpoint(addr, _) if tried.contains(&addr) => pick = self.pick(),
                 _ => break,
             }
         }
@@ -516,7 +589,7 @@ impl CompiledRoute {
             return Pick::NoBackend;
         }
         let mut slot = scramble(self.cursor.fetch_add(1, Ordering::Relaxed)) % self.total_weight;
-        for (backend, turn) in self.route.backends.iter().zip(&self.turns) {
+        for (place, (backend, turn)) in self.route.backends.iter().zip(&self.turns).enumerate() {
             let weight = u64::from(backend.weight);
             if slot >= weight {
                 slot -= weight;
@@ -529,7 +602,7 @@ impl CompiledRoute {
                 return Pick::NoEndpoints;
             }
             let n = turn.fetch_add(1, Ordering::Relaxed) as usize;
-            return Pick::Endpoint(backend.endpoints[n % backend.endpoints.len()]);
+            return Pick::Endpoint(backend.endpoints[n % backend.endpoints.len()], place);
         }
         Pick::NoBackend
     }
@@ -548,7 +621,7 @@ mod tests {
     use http::HeaderName;
 
     use super::*;
-    use crate::snapshot::{Backend, HeaderMatch, Listener};
+    use crate::snapshot::{HeaderMatch, Listener, QueryMatch};
 
     fn backend(name: &str, weight: u32, port: u16) -> Backend {
         Backend {
@@ -556,6 +629,7 @@ mod tests {
             weight,
             resolved: true,
             endpoints: vec![SocketAddr::from(([10, 0, 0, 1], port))],
+            ..Backend::default()
         }
     }
 
@@ -564,21 +638,17 @@ mod tests {
             name: name.to_string(),
             hostnames: hostnames.iter().map(|h| h.to_string()).collect(),
             matches,
-            request_headers: HeaderModifier::default(),
-            response_headers: HeaderModifier::default(),
-            redirect: None,
             backends: vec![backend(name, 1, 8080)],
-            timeouts: Timeouts::default(),
-            retry: None,
+            ..Route::default()
         }
     }
 
     fn prefix(p: &str) -> RouteMatch {
-        RouteMatch { path: PathMatch::Prefix(p.to_string()), method: None, headers: vec![] }
+        RouteMatch { path: PathMatch::Prefix(p.to_string()), ..RouteMatch::default() }
     }
 
     fn exact(p: &str) -> RouteMatch {
-        RouteMatch { path: PathMatch::Exact(p.to_string()), method: None, headers: vec![] }
+        RouteMatch { path: PathMatch::Exact(p.to_string()), ..RouteMatch::default() }
     }
 
     fn table(routes: Vec<Route>) -> RoutingTable {
@@ -595,7 +665,8 @@ mod tests {
     }
 
     fn find<'a>(t: &'a RoutingTable, host: &str, method: Method, path: &str, headers: &HeaderMap) -> Option<&'a str> {
-        t.find(80, &RequestView { host, method: &method, path, headers }).map(|r| r.name())
+        let (path, query) = path.split_once('?').map_or((path, None), |(path, query)| (path, Some(query)));
+        t.find(80, &RequestView { host, method: &method, path, query, headers }).map(|found| found.route.name())
     }
 
     fn get<'a>(t: &'a RoutingTable, host: &str, path: &str) -> Option<&'a str> {
@@ -628,7 +699,7 @@ mod tests {
 
     #[test]
     fn an_expression_has_to_match_the_whole_path() {
-        let regex = |p: &str| RouteMatch { path: PathMatch::Regex(p.to_string()), method: None, headers: vec![] };
+        let regex = |p: &str| RouteMatch { path: PathMatch::Regex(p.to_string()), ..RouteMatch::default() };
         let t = table(vec![
             route("root", &[], vec![prefix("/")]),
             route("item", &[], vec![regex("/items/[0-9]+")]),
@@ -677,18 +748,13 @@ mod tests {
         let name = HeaderName::from_static("x-env");
         let t = table(vec![
             route("plain", &[], vec![prefix("/")]),
-            route(
-                "post",
-                &[],
-                vec![RouteMatch { path: PathMatch::Prefix("/".into()), method: Some(Method::POST), headers: vec![] }],
-            ),
+            route("post", &[], vec![RouteMatch { method: Some(Method::POST), ..RouteMatch::default() }]),
             route(
                 "canary",
                 &[],
                 vec![RouteMatch {
-                    path: PathMatch::Prefix("/".into()),
-                    method: None,
                     headers: vec![HeaderMatch { name: name.clone(), value: "canary".into() }],
+                    ..RouteMatch::default()
                 }],
             ),
         ]);
@@ -702,10 +768,94 @@ mod tests {
     }
 
     #[test]
+    fn query_parameters_narrow_a_match() {
+        let query = |pairs: &[(&str, &str)]| RouteMatch {
+            query: pairs
+                .iter()
+                .map(|(name, value)| QueryMatch { name: name.to_string(), value: value.to_string() })
+                .collect(),
+            ..RouteMatch::default()
+        };
+        let name = HeaderName::from_static("x-env");
+        let t = table(vec![
+            route("plain", &[], vec![prefix("/")]),
+            route("one", &[], vec![query(&[("animal", "whale")])]),
+            route("two", &[], vec![query(&[("animal", "whale"), ("barnyard", "pig")])]),
+            route(
+                "header",
+                &[],
+                vec![RouteMatch {
+                    headers: vec![HeaderMatch { name: name.clone(), value: "canary".into() }],
+                    ..RouteMatch::default()
+                }],
+            ),
+        ]);
+        let mut headers = HeaderMap::new();
+        assert_eq!(find(&t, "x", Method::GET, "/", &headers), Some("plain"));
+        assert_eq!(find(&t, "x", Method::GET, "/?animal=dolphin", &headers), Some("plain"));
+        assert_eq!(find(&t, "x", Method::GET, "/?animal=whale", &headers), Some("one"));
+        assert_eq!(find(&t, "x", Method::GET, "/path?other=1&animal=whale", &headers), Some("one"));
+        // More parameters outrank fewer.
+        assert_eq!(find(&t, "x", Method::GET, "/?barnyard=pig&animal=whale", &headers), Some("two"));
+        // A header outranks any number of parameters.
+        headers.insert(name, "canary".parse().unwrap());
+        assert_eq!(find(&t, "x", Method::GET, "/?barnyard=pig&animal=whale", &headers), Some("header"));
+    }
+
+    #[test]
+    fn a_found_route_names_the_match_that_was_met() {
+        let t = table(vec![route("a", &[], vec![exact("/login"), prefix("/app")])]);
+        let headers = HeaderMap::new();
+        let matched = |path| {
+            let req = RequestView { host: "x", method: &Method::GET, path, query: None, headers: &headers };
+            let found = t.find(80, &req)?;
+            found.route.matched(found.matcher).map(|matched| matched.path.clone())
+        };
+        assert_eq!(matched("/login"), Some(PathMatch::Exact("/login".into())));
+        assert_eq!(matched("/app/settings"), Some(PathMatch::Prefix("/app".into())));
+        assert_eq!(matched("/other"), None);
+    }
+
+    #[test]
+    fn a_pick_names_the_backend_of_its_endpoint() {
+        // Two backends with the same endpoint, as two backendRefs to one Service.
+        let route = compiled(vec![backend("a", 1, 1), backend("b", 1, 1)]);
+        let mut seen = [false, false];
+        for _ in 0..100 {
+            let Pick::Endpoint(_, place) = route.pick() else { panic!("no endpoint") };
+            seen[place] = true;
+            assert_eq!(route.backend(place).map(|backend| backend.name.as_str()), Some(["a", "b"][place]));
+        }
+        assert_eq!(seen, [true, true]);
+        assert!(route.backend(2).is_none());
+    }
+
+    #[test]
+    fn the_rewrite_of_a_backend_goes_before_the_routes() {
+        use crate::snapshot::Rewrite;
+        let path = |to: &str| Some(PathModifier::Full(to.to_string()));
+        let mut own = backend("own", 1, 1);
+        own.rewrite = Some(Rewrite { hostname: None, path: path("/own") });
+        let mut route = route("r", &[], vec![prefix("/")]);
+        route.backends = vec![own, backend("plain", 1, 2)];
+        route.rewrite = Some(Rewrite { hostname: Some("route.test".into()), path: path("/route") });
+        let compiled = CompiledRoute::new(&Arc::new(route.clone()));
+        // The backend names a path and no host: the host is the route's.
+        assert_eq!(compiled.rewrite(Some(0)), (Some("route.test"), path("/own").as_ref()));
+        assert_eq!(compiled.rewrite(Some(1)), (Some("route.test"), path("/route").as_ref()));
+        assert_eq!(compiled.rewrite(None), (Some("route.test"), path("/route").as_ref()));
+
+        route.rewrite = None;
+        let compiled = CompiledRoute::new(&Arc::new(route));
+        assert_eq!(compiled.rewrite(Some(0)), (None, path("/own").as_ref()));
+        assert_eq!(compiled.rewrite(Some(1)), (None, None));
+    }
+
+    #[test]
     fn unknown_port_has_no_route() {
         let t = table(vec![route("a", &[], vec![prefix("/")])]);
         let headers = HeaderMap::new();
-        let req = RequestView { host: "x", method: &Method::GET, path: "/", headers: &headers };
+        let req = RequestView { host: "x", method: &Method::GET, path: "/", query: None, headers: &headers };
         assert!(t.find(81, &req).is_none());
     }
 
@@ -817,11 +967,41 @@ mod tests {
     }
 
     #[test]
+    fn a_mirror_gets_its_share_of_the_requests_on_each_endpoint_in_turn() {
+        use crate::snapshot::Mirror;
+        let endpoints: Vec<SocketAddr> = vec![([10, 0, 0, 1], 1).into(), ([10, 0, 0, 2], 1).into()];
+        let mirror = |numerator, denominator| Mirror {
+            name: "shadow".into(),
+            endpoints: endpoints.clone(),
+            numerator,
+            denominator,
+            ..Mirror::default()
+        };
+        let mirrors = vec![mirror(1, 1), mirror(30, 100), mirror(0, 100), mirror(3, 2), Mirror::default()];
+        let route = CompiledRoute::new(&Arc::new(Route { mirrors, ..route("r", &[], vec![]) }));
+        assert!(route.has_mirrors());
+        let mut copies: HashMap<SocketAddr, usize> = HashMap::new();
+        let mut total = 0;
+        for _ in 0..1000 {
+            for (endpoint, _) in route.mirrors() {
+                *copies.entry(endpoint).or_default() += 1;
+                total += 1;
+            }
+        }
+        // Every request, three of ten, none, every request, and none for a
+        // mirror without endpoints.
+        assert_eq!(total, 1000 + 300 + 1000);
+        assert_eq!(copies[&endpoints[0]], 1150);
+        assert_eq!(copies[&endpoints[1]], 1150);
+        assert!(!compiled(vec![]).has_mirrors());
+    }
+
+    #[test]
     fn pick_follows_weights() {
         let route = compiled(vec![backend("a", 9, 1), backend("b", 1, 2)]);
         let mut to_b = 0;
         for _ in 0..10_000 {
-            if route.pick() == Pick::Endpoint(SocketAddr::from(([10, 0, 0, 1], 2))) {
+            if route.pick() == Pick::Endpoint(SocketAddr::from(([10, 0, 0, 1], 2)), 1) {
                 to_b += 1;
             }
         }
@@ -835,12 +1015,12 @@ mod tests {
         b.endpoints.push(other);
         let route = compiled(vec![b]);
         for _ in 0..20 {
-            assert_eq!(route.pick_another(&[SocketAddr::from(([10, 0, 0, 1], 1))]), Pick::Endpoint(other));
+            assert_eq!(route.pick_another(&[SocketAddr::from(([10, 0, 0, 1], 1))]), Pick::Endpoint(other, 0));
         }
         // With one endpoint there is nowhere else to go.
         let route = compiled(vec![backend("a", 1, 1)]);
         let only = SocketAddr::from(([10, 0, 0, 1], 1));
-        assert_eq!(route.pick_another(&[only]), Pick::Endpoint(only));
+        assert_eq!(route.pick_another(&[only]), Pick::Endpoint(only, 0));
     }
 
     #[test]
@@ -900,7 +1080,7 @@ mod tests {
                     4 => PathMatch::Prefix("/b".into()),
                     _ => PathMatch::Prefix("/a/b".into()),
                 };
-                RouteMatch { path, method: (dice.below(4) == 0).then_some(Method::POST), headers: vec![] }
+                RouteMatch { path, method: (dice.below(4) == 0).then_some(Method::POST), ..RouteMatch::default() }
             })
             .collect();
         Arc::new(route(&format!("r{number}"), &hostnames, matches))

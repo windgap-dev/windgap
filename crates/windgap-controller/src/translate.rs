@@ -20,8 +20,13 @@ use gateway_api::gateways::{
     GatewayListenersTlsCertificateRefs, GatewayListenersTlsMode,
 };
 use gateway_api::httproutes::{
-    HttpRoute, HttpRouteParentRefs, HttpRouteRules, HttpRouteRulesBackendRefs, HttpRouteRulesFiltersType as FilterType,
+    HttpRoute, HttpRouteParentRefs, HttpRouteRules, HttpRouteRulesBackendRefs,
+    HttpRouteRulesBackendRefsFiltersType as BackendFilterType,
+    HttpRouteRulesBackendRefsFiltersUrlRewritePathType as BackendRewritePathType, HttpRouteRulesFiltersCors,
+    HttpRouteRulesFiltersRequestMirror, HttpRouteRulesFiltersRequestRedirectPathType as RedirectPathType,
+    HttpRouteRulesFiltersType as FilterType, HttpRouteRulesFiltersUrlRewritePathType as RewritePathType,
     HttpRouteRulesMatches, HttpRouteRulesMatchesHeadersType, HttpRouteRulesMatchesPathType,
+    HttpRouteRulesMatchesQueryParamsType,
 };
 use gateway_api::listenersets::{
     ListenerSet, ListenerSetListeners, ListenerSetListenersAllowedRoutesNamespacesFrom as SetRoutesFrom,
@@ -1214,26 +1219,50 @@ fn attach(
     for (rule_index, rule) in route.spec.rules.iter().flatten().enumerate() {
         let matches = rule_matches(rule)?;
         let filters = rule_filters(rule)?;
+        let mut replaces_prefix = filters.replaces_prefix();
         let mut backends = Vec::new();
         // A redirect answers by itself.
         let backend_refs = rule.backend_refs.iter().flatten().filter(|_| filters.redirect.is_none());
         for backend_ref in backend_refs {
-            if backend_ref.filters.as_ref().is_some_and(|f| !f.is_empty()) {
-                return Err(unsupported("a backendRef filter"));
-            }
-            let weight = u32::try_from(backend_ref.weight.unwrap_or(1)).unwrap_or(0);
-            match refs.backend(backend_ref, &namespace) {
-                Ok((name, endpoints)) => backends.push(core::Backend { name, weight, resolved: true, endpoints }),
+            let own = backend_filters(backend_ref)?;
+            replaces_prefix |= own.replaces_prefix();
+            let (name, resolved, endpoints, protocol) = match refs.backend(BackendRef::of(backend_ref), &namespace) {
+                Ok((name, endpoints, protocol)) => (name, true, endpoints, protocol),
                 Err(reason) => {
-                    backends.push(core::Backend {
-                        name: backend_ref.name.clone(),
-                        weight,
-                        resolved: false,
-                        endpoints: vec![],
-                    });
                     resolved_refs = resolved_refs.and(Err(reason));
+                    (backend_ref.name.clone(), false, vec![], core::BackendProtocol::default())
                 }
+            };
+            backends.push(core::Backend {
+                name,
+                weight: u32::try_from(backend_ref.weight.unwrap_or(1)).unwrap_or(0),
+                resolved,
+                endpoints,
+                request_headers: own.request_headers,
+                response_headers: own.response_headers,
+                rewrite: own.rewrite,
+                protocol,
+            });
+        }
+        let mut mirrors = Vec::new();
+        for mirror in &filters.mirrors {
+            let (numerator, denominator) = mirror_share(mirror)?;
+            let to = &mirror.backend_ref;
+            let (group, kind, namespace_of) = (to.group.as_deref(), to.kind.as_deref(), to.namespace.as_deref());
+            let to = BackendRef { group, kind, namespace: namespace_of, name: &to.name, port: to.port };
+            // A mirror that cannot be found gets nothing: the route still serves.
+            match refs.backend(to, &namespace) {
+                Ok((name, endpoints, protocol)) => {
+                    mirrors.push(core::Mirror { name, endpoints, protocol, numerator, denominator });
+                }
+                Err(reason) => resolved_refs = resolved_refs.and(Err(reason)),
             }
+        }
+        if replaces_prefix && matches.iter().any(|m| !matches!(m.path, core::PathMatch::Prefix(_))) {
+            return Err(Reason::new(
+                "UnsupportedValue",
+                "replacePrefixMatch needs a rule whose matches are all path prefixes",
+            ));
         }
         rules.push(core::Route {
             name: format!("{namespace}/{}/{rule_index}", route.name_any()),
@@ -1242,9 +1271,12 @@ fn attach(
             request_headers: filters.request_headers,
             response_headers: filters.response_headers,
             redirect: filters.redirect,
+            rewrite: filters.rewrite,
             backends,
             timeouts: rule_timeouts(rule)?,
             retry: rule_retry(rule)?,
+            cors: filters.cors,
+            mirrors,
         });
     }
 
@@ -1330,7 +1362,7 @@ fn rule_retry(rule: &HttpRouteRules) -> Result<Option<core::Retry>, Reason> {
 
 fn rule_matches(rule: &HttpRouteRules) -> Result<Vec<core::RouteMatch>, Reason> {
     let Some(matches) = rule.matches.as_ref().filter(|m| !m.is_empty()) else {
-        return Ok(vec![core::RouteMatch { path: core::PathMatch::Prefix("/".into()), method: None, headers: vec![] }]);
+        return Ok(vec![core::RouteMatch::default()]);
     };
     matches.iter().map(rule_match).collect()
 }
@@ -1348,8 +1380,15 @@ fn rule_match(m: &HttpRouteRulesMatches) -> Result<core::RouteMatch, Reason> {
         }
     };
 
-    if m.query_params.as_ref().is_some_and(|q| !q.is_empty()) {
-        return Err(unsupported("query parameter matching"));
+    let mut query: Vec<core::QueryMatch> = Vec::new();
+    for q in m.query_params.iter().flatten() {
+        if matches!(q.r#type, Some(HttpRouteRulesMatchesQueryParamsType::RegularExpression)) {
+            return Err(unsupported("a regular expression query parameter"));
+        }
+        // Of the entries with one name, the first counts.
+        if query.iter().all(|seen| seen.name != q.name) {
+            query.push(core::QueryMatch { name: q.name.clone(), value: q.value.clone() });
+        }
     }
 
     let method = match &m.method {
@@ -1365,7 +1404,7 @@ fn rule_match(m: &HttpRouteRulesMatches) -> Result<core::RouteMatch, Reason> {
         headers.push(core::HeaderMatch { name: header_name(&h.name)?, value: h.value.clone() });
     }
 
-    Ok(core::RouteMatch { path, method, headers })
+    Ok(core::RouteMatch { path, method, headers, query })
 }
 
 /// The name a Gateway API enum has in YAML.
@@ -1383,12 +1422,136 @@ fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), Reason> 
     Ok((header_name(name)?, parsed))
 }
 
-/// The filters of a rule.
+/// What a route or a mirror names as a backend.
+#[derive(Clone, Copy)]
+struct BackendRef<'a> {
+    group: Option<&'a str>,
+    kind: Option<&'a str>,
+    namespace: Option<&'a str>,
+    name: &'a str,
+    port: Option<i32>,
+}
+
+impl<'a> BackendRef<'a> {
+    fn of(r: &'a HttpRouteRulesBackendRefs) -> Self {
+        let (group, kind, namespace) = (r.group.as_deref(), r.kind.as_deref(), r.namespace.as_deref());
+        Self { group, kind, namespace, name: &r.name, port: r.port }
+    }
+}
+
+/// The filters of a rule, or of one of its backendRefs.
 #[derive(Default)]
-struct Filters {
+struct Filters<'a> {
     request_headers: core::HeaderModifier,
     response_headers: core::HeaderModifier,
     redirect: Option<core::Redirect>,
+    rewrite: Option<core::Rewrite>,
+    cors: Option<core::Cors>,
+    /// The backends are looked up where the references are at hand.
+    mirrors: Vec<&'a HttpRouteRulesFiltersRequestMirror>,
+}
+
+/// The CORS filter of a rule. The API server has checked the origins and
+/// the methods.
+fn cors(filter: &HttpRouteRulesFiltersCors) -> Result<core::Cors, Reason> {
+    let names = |names: &Option<Vec<String>>| {
+        let names = names.clone().unwrap_or_default();
+        names.iter().filter(|name| *name != "*").try_for_each(|name| header_name(name).map(drop))?;
+        Ok(names)
+    };
+    Ok(core::Cors {
+        allow_origins: filter.allow_origins.clone().unwrap_or_default(),
+        allow_credentials: filter.allow_credentials.unwrap_or_default(),
+        allow_methods: filter.allow_methods.clone().unwrap_or_default(),
+        allow_headers: names(&filter.allow_headers)?,
+        expose_headers: names(&filter.expose_headers)?,
+        max_age: filter.max_age.and_then(|seconds| u32::try_from(seconds).ok()).unwrap_or(CORS_MAX_AGE),
+    })
+}
+
+/// Seconds a browser may keep the answer to a preflight when the filter
+/// names none: the default of the Gateway API.
+const CORS_MAX_AGE: u32 = 5;
+
+/// The share of a route's requests that a mirror gets: so many of so many.
+fn mirror_share(mirror: &HttpRouteRulesFiltersRequestMirror) -> Result<(u32, u32), Reason> {
+    let (share, of) = match (&mirror.fraction, mirror.percent) {
+        (Some(fraction), _) => (fraction.numerator, fraction.denominator.unwrap_or(100)),
+        (None, Some(percent)) => (percent, 100),
+        (None, None) => (1, 1),
+    };
+    match (u32::try_from(share), u32::try_from(of)) {
+        (Ok(share), Ok(of)) if of > 0 && share <= of => Ok((share, of)),
+        _ => Err(Reason::new("UnsupportedValue", format!("a mirror cannot get {share} of {of} requests"))),
+    }
+}
+
+impl Filters<'_> {
+    /// Whether a filter puts a new prefix in place of the matched one.
+    fn replaces_prefix(&self) -> bool {
+        let redirect = self.redirect.as_ref().and_then(|redirect| redirect.path.as_ref());
+        let rewrite = self.rewrite.as_ref().and_then(|rewrite| rewrite.path.as_ref());
+        redirect.into_iter().chain(rewrite).any(|path| matches!(path, core::PathModifier::Prefix(_)))
+    }
+}
+
+/// The path of a redirect or of a rewrite.
+fn path_modifier(
+    prefix: bool,
+    full: Option<&String>,
+    replacement: Option<&String>,
+) -> Result<core::PathModifier, Reason> {
+    let value = if prefix { replacement } else { full }.cloned().unwrap_or_default();
+    let is_path =
+        value.starts_with('/') && !value.contains(['?', '#']) && value.parse::<http::uri::PathAndQuery>().is_ok();
+    if !value.is_empty() && !is_path {
+        return Err(Reason::new("UnsupportedValue", format!("{value:?} is not a path to send a request to")));
+    }
+    Ok(if prefix { core::PathModifier::Prefix(value) } else { core::PathModifier::Full(value) })
+}
+
+/// The filters of a backendRef: header changes and a rewrite.
+fn backend_filters(backend_ref: &HttpRouteRulesBackendRefs) -> Result<Filters<'_>, Reason> {
+    let mut filters = Filters::default();
+    for filter in backend_ref.filters.iter().flatten() {
+        match filter.r#type {
+            BackendFilterType::RequestHeaderModifier => {
+                let Some(modifier) = &filter.request_header_modifier else { continue };
+                header_changes(
+                    &mut filters.request_headers,
+                    modifier.set.iter().flatten().map(|h| (&h.name, &h.value)),
+                    modifier.add.iter().flatten().map(|h| (&h.name, &h.value)),
+                    modifier.remove.iter().flatten(),
+                )?;
+            }
+            BackendFilterType::ResponseHeaderModifier => {
+                let Some(modifier) = &filter.response_header_modifier else { continue };
+                header_changes(
+                    &mut filters.response_headers,
+                    modifier.set.iter().flatten().map(|h| (&h.name, &h.value)),
+                    modifier.add.iter().flatten().map(|h| (&h.name, &h.value)),
+                    modifier.remove.iter().flatten(),
+                )?;
+            }
+            BackendFilterType::UrlRewrite => {
+                let Some(r) = &filter.url_rewrite else { continue };
+                let path = match &r.path {
+                    Some(path) => Some(path_modifier(
+                        path.r#type == BackendRewritePathType::ReplacePrefixMatch,
+                        path.replace_full_path.as_ref(),
+                        path.replace_prefix_match.as_ref(),
+                    )?),
+                    None => None,
+                };
+                filters.rewrite = Some(core::Rewrite { hostname: r.hostname.clone().filter(|h| !h.is_empty()), path });
+            }
+            ref other => {
+                let name = enum_name(other).unwrap_or_else(|| "this".into());
+                return Err(unsupported(format!("the {name} filter on a backendRef")));
+            }
+        }
+    }
+    Ok(filters)
 }
 
 /// Adds the changes of one header filter to `into`.
@@ -1410,7 +1573,7 @@ fn header_changes<'a>(
     Ok(())
 }
 
-fn rule_filters(rule: &HttpRouteRules) -> Result<Filters, Reason> {
+fn rule_filters(rule: &HttpRouteRules) -> Result<Filters<'_>, Reason> {
     let mut filters = Filters::default();
     for filter in rule.filters.iter().flatten() {
         match filter.r#type {
@@ -1434,9 +1597,14 @@ fn rule_filters(rule: &HttpRouteRules) -> Result<Filters, Reason> {
             }
             FilterType::RequestRedirect => {
                 let Some(r) = &filter.request_redirect else { continue };
-                if r.path.is_some() {
-                    return Err(unsupported("a redirect that changes the path"));
-                }
+                let path = match &r.path {
+                    Some(path) => Some(path_modifier(
+                        path.r#type == RedirectPathType::ReplacePrefixMatch,
+                        path.replace_full_path.as_ref(),
+                        path.replace_prefix_match.as_ref(),
+                    )?),
+                    None => None,
+                };
                 let port = match r.port {
                     Some(port) => Some(u16::try_from(port).map_err(|_| unsupported(format!("redirect port {port}")))?),
                     None => None,
@@ -1451,14 +1619,32 @@ fn rule_filters(rule: &HttpRouteRules) -> Result<Filters, Reason> {
                     scheme: r.scheme.as_ref().and_then(enum_name),
                     hostname: r.hostname.clone().filter(|h| !h.is_empty()),
                     port,
+                    path,
                     status,
                 });
             }
+            FilterType::UrlRewrite => {
+                let Some(r) = &filter.url_rewrite else { continue };
+                let path = match &r.path {
+                    Some(path) => Some(path_modifier(
+                        path.r#type == RewritePathType::ReplacePrefixMatch,
+                        path.replace_full_path.as_ref(),
+                        path.replace_prefix_match.as_ref(),
+                    )?),
+                    None => None,
+                };
+                filters.rewrite = Some(core::Rewrite { hostname: r.hostname.clone().filter(|h| !h.is_empty()), path });
+            }
+            FilterType::Cors => filters.cors = filter.cors.as_ref().map(cors).transpose()?,
+            FilterType::RequestMirror => filters.mirrors.extend(&filter.request_mirror),
             ref other => {
                 let name = enum_name(other).unwrap_or_else(|| "this".into());
                 return Err(unsupported(format!("the {name} filter")));
             }
         }
+    }
+    if filters.redirect.is_some() && filters.rewrite.is_some() {
+        return Err(Reason::new("UnsupportedValue", "a rule cannot have both a redirect and a URL rewrite"));
     }
     Ok(filters)
 }
@@ -1660,16 +1846,16 @@ impl Refs {
 
     fn backend(
         &self,
-        backend_ref: &HttpRouteRulesBackendRefs,
+        backend_ref: BackendRef<'_>,
         route_namespace: &str,
-    ) -> Result<(String, Vec<SocketAddr>), Reason> {
-        let group = backend_ref.group.as_deref().unwrap_or_default();
-        let kind = backend_ref.kind.as_deref().unwrap_or("Service");
+    ) -> Result<(String, Vec<SocketAddr>, core::BackendProtocol), Reason> {
+        let group = backend_ref.group.unwrap_or_default();
+        let kind = backend_ref.kind.unwrap_or("Service");
         if !group.is_empty() || kind != "Service" {
             return Err(Reason::new("InvalidKind", format!("backend kind {group}/{kind} is not supported")));
         }
-        let namespace = backend_ref.namespace.as_deref().unwrap_or(route_namespace);
-        let name = &backend_ref.name;
+        let namespace = backend_ref.namespace.unwrap_or(route_namespace);
+        let name = backend_ref.name;
         let from = Object { group: GATEWAY_GROUP, kind: "HTTPRoute", namespace: route_namespace, name: "" };
         if !self.permits(&from, &Object { group: "", kind: "Service", namespace, name }) {
             return Err(Reason::new(
@@ -1684,7 +1870,7 @@ impl Refs {
         };
         let service = self
             .services
-            .get(&(namespace.to_string(), name.clone()))
+            .get(&(namespace.to_string(), name.to_string()))
             .ok_or_else(|| not_found(format!("service {namespace}/{name} not found")))?;
         let service_port = service
             .spec
@@ -1693,9 +1879,13 @@ impl Refs {
             .find(|p| p.port == port)
             .ok_or_else(|| not_found(format!("service {namespace}/{name} has no port {port}")))?;
         let port_name = service_port.name.as_deref().unwrap_or_default();
+        let protocol = match service_port.app_protocol.as_deref() {
+            Some("kubernetes.io/h2c") => core::BackendProtocol::H2c,
+            _ => core::BackendProtocol::Http1,
+        };
 
         let mut endpoints = Vec::new();
-        for slice in self.slices.get(&(namespace.to_string(), name.clone())).into_iter().flatten() {
+        for slice in self.slices.get(&(namespace.to_string(), name.to_string())).into_iter().flatten() {
             let Some(target) = slice
                 .ports
                 .iter()
@@ -1721,7 +1911,7 @@ impl Refs {
         }
         endpoints.sort_unstable();
         endpoints.dedup();
-        Ok((format!("{namespace}/{name}:{port}"), endpoints))
+        Ok((format!("{namespace}/{name}:{port}"), endpoints, protocol))
     }
 }
 
@@ -1905,7 +2095,9 @@ pub mod tests {
                 route(
                     "c",
                     json!({"parentRefs": [{"name": "edge"}], "rules": [{
-                        "filters": [{"type": "URLRewrite", "urlRewrite": {"hostname": "a.example"}}],
+                        "filters": [{"type": "ExtensionRef", "extensionRef": {
+                            "group": "example.com", "kind": "Thing", "name": "one",
+                        }}],
                     }]}),
                 ),
             ]),
@@ -2222,11 +2414,227 @@ pub mod tests {
                 scheme: Some("https".into()),
                 hostname: Some("example.org".into()),
                 port: Some(8443),
+                path: None,
                 status: StatusCode::MOVED_PERMANENTLY,
             })
         );
         assert_eq!(routes[2].redirect.as_ref().unwrap().status, StatusCode::FOUND);
         assert_eq!(routes[2].redirect.as_ref().unwrap().scheme, None);
+    }
+
+    #[test]
+    fn query_matches_new_paths_and_rewrites_are_translated() {
+        let out = translate(
+            &world(vec![route(
+                "web",
+                json!({"parentRefs": [{"name": "edge"}], "rules": [
+                    {
+                        "matches": [{"queryParams": [
+                            {"name": "animal", "value": "whale"},
+                            {"name": "animal", "value": "dolphin"},
+                            {"type": "Exact", "name": "barnyard", "value": "pig"},
+                        ]}],
+                        "backendRefs": [{"name": "web", "port": 80}],
+                    },
+                    {
+                        "matches": [{"path": {"type": "PathPrefix", "value": "/old"}}],
+                        "filters": [{"type": "RequestRedirect", "requestRedirect": {
+                            "path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/new"},
+                        }}],
+                    },
+                    {
+                        "matches": [{"path": {"type": "Exact", "value": "/login"}}],
+                        "filters": [{"type": "RequestRedirect", "requestRedirect": {
+                            "path": {"type": "ReplaceFullPath", "replaceFullPath": "/sign-in"}, "statusCode": 308,
+                        }}],
+                    },
+                    {
+                        "matches": [{"path": {"type": "PathPrefix", "value": "/api"}}],
+                        "filters": [{"type": "URLRewrite", "urlRewrite": {
+                            "hostname": "inside.example", "path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": ""},
+                        }}],
+                        "backendRefs": [{"name": "web", "port": 80}],
+                    },
+                    {
+                        "matches": [{"path": {"type": "Exact", "value": "/health"}}],
+                        "filters": [{"type": "URLRewrite", "urlRewrite": {
+                            "path": {"type": "ReplaceFullPath", "replaceFullPath": "/healthz"},
+                        }}],
+                        "backendRefs": [{"name": "web", "port": 80}],
+                    },
+                ]}),
+            )]),
+            CONTROLLER,
+        );
+        assert_eq!(out.routes[0].parents[0].accepted, Ok(()));
+        let routes = &out.gateways[0].snapshot.listeners[0].routes;
+
+        // Of two entries for one name, the first counts.
+        let query = |name: &str, value: &str| core::QueryMatch { name: name.into(), value: value.into() };
+        assert_eq!(routes[0].matches[0].query, vec![query("animal", "whale"), query("barnyard", "pig")]);
+
+        let redirect = |index: usize| routes[index].redirect.clone().unwrap();
+        assert_eq!(redirect(1).path, Some(core::PathModifier::Prefix("/new".into())));
+        assert_eq!(redirect(1).status, StatusCode::FOUND);
+        assert_eq!(redirect(2).path, Some(core::PathModifier::Full("/sign-in".into())));
+        assert_eq!(redirect(2).status, StatusCode::PERMANENT_REDIRECT);
+
+        let both = core::Rewrite {
+            hostname: Some("inside.example".into()),
+            path: Some(core::PathModifier::Prefix(String::new())),
+        };
+        assert_eq!(routes[3].rewrite, Some(both));
+        assert_eq!(routes[3].backends.len(), 1);
+        let path_only = core::Rewrite { hostname: None, path: Some(core::PathModifier::Full("/healthz".into())) };
+        assert_eq!(routes[4].rewrite, Some(path_only));
+        assert!(routes[0].rewrite.is_none() && routes[3].redirect.is_none());
+    }
+
+    #[test]
+    fn the_filters_of_a_backend_ref_are_for_its_requests_only() {
+        let out = translate(
+            &world(vec![route(
+                "web",
+                json!({"parentRefs": [{"name": "edge"}], "rules": [{"backendRefs": [
+                    {"name": "web", "port": 80, "filters": [
+                        {"type": "RequestHeaderModifier", "requestHeaderModifier": {
+                            "set": [{"name": "X-Backend", "value": "one"}], "remove": ["X-Debug"],
+                        }},
+                        {"type": "ResponseHeaderModifier", "responseHeaderModifier": {
+                            "add": [{"name": "X-Served-By", "value": "one"}],
+                        }},
+                    ]},
+                    {"name": "web", "port": 80, "filters": [{"type": "URLRewrite", "urlRewrite": {
+                        "hostname": "two.example", "path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/two"},
+                    }}]},
+                    {"name": "missing", "port": 80, "filters": [
+                        {"type": "RequestHeaderModifier", "requestHeaderModifier": {"add": [{"name": "X-A", "value": "b"}]}},
+                    ]},
+                ]}]}),
+            )]),
+            CONTROLLER,
+        );
+        assert_eq!(out.routes[0].parents[0].accepted, Ok(()));
+        let backends = &out.gateways[0].snapshot.listeners[0].routes[0].backends;
+        assert_eq!(backends[0].request_headers.set, vec![("x-backend".parse().unwrap(), "one".parse().unwrap())]);
+        assert_eq!(backends[0].request_headers.remove, vec!["x-debug".parse::<HeaderName>().unwrap()]);
+        assert_eq!(backends[0].response_headers.add, vec![("x-served-by".parse().unwrap(), "one".parse().unwrap())]);
+        assert_eq!(backends[0].rewrite, None);
+        assert_eq!(backends[1].request_headers, core::HeaderModifier::default());
+        assert_eq!(backends[1].response_headers, core::HeaderModifier::default());
+        let rewrite = core::Rewrite {
+            hostname: Some("two.example".into()),
+            path: Some(core::PathModifier::Prefix("/two".into())),
+        };
+        assert_eq!(backends[1].rewrite, Some(rewrite));
+        // A backend that does not resolve keeps what its filters say.
+        assert!(!backends[2].resolved);
+        assert_eq!(backends[2].request_headers.add.len(), 1);
+        // The route's own header changes are another thing.
+        assert_eq!(out.gateways[0].snapshot.listeners[0].routes[0].request_headers, core::HeaderModifier::default());
+    }
+
+    #[test]
+    fn cors_mirrors_and_the_protocol_of_a_port_are_translated() {
+        let mirror = |name: &str, share: Value| {
+            let mut filter =
+                json!({"type": "RequestMirror", "requestMirror": {"backendRef": {"name": name, "port": 80}}});
+            filter["requestMirror"].as_object_mut().unwrap().extend(share.as_object().unwrap().clone());
+            filter
+        };
+        let mut w = world(vec![route(
+            "web",
+            json!({"parentRefs": [{"name": "edge"}], "rules": [{
+                "filters": [
+                    {"type": "CORS", "cors": {
+                        "allowOrigins": ["https://*.example.com"], "allowMethods": ["GET", "PUT"],
+                        "allowHeaders": ["X-Ask"], "exposeHeaders": ["*"], "allowCredentials": true,
+                    }},
+                    mirror("shadow", json!({})),
+                    mirror("shadow", json!({"percent": 30})),
+                    mirror("shadow", json!({"fraction": {"numerator": 1, "denominator": 4}})),
+                    mirror("missing", json!({})),
+                ],
+                "backendRefs": [{"name": "web", "port": 80}],
+            }]}),
+        )]);
+        w.services.push(from_json(json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": {"name": "shadow", "namespace": "default"},
+            "spec": {"ports": [{"name": "http", "port": 80, "targetPort": 8080, "appProtocol": "kubernetes.io/h2c"}]},
+        })));
+        w.slices.push(slice("shadow", json!([{"addresses": ["10.0.1.1"]}])));
+        let out = translate(&w, CONTROLLER);
+
+        // A mirror that is not found gets nothing, and the route says so.
+        let parent = &out.routes[0].parents[0];
+        assert_eq!(parent.accepted, Ok(()));
+        assert_eq!(reason(&parent.resolved_refs), "BackendNotFound");
+        let served = &out.gateways[0].snapshot.listeners[0].routes[0];
+        let cors = core::Cors {
+            allow_origins: vec!["https://*.example.com".into()],
+            allow_credentials: true,
+            allow_methods: vec!["GET".into(), "PUT".into()],
+            allow_headers: vec!["X-Ask".into()],
+            expose_headers: vec!["*".into()],
+            max_age: 5,
+        };
+        assert_eq!(served.cors, Some(cors));
+        let shares: Vec<(u32, u32)> = served.mirrors.iter().map(|m| (m.numerator, m.denominator)).collect();
+        assert_eq!(shares, vec![(1, 1), (30, 100), (1, 4)]);
+        for mirror in &served.mirrors {
+            assert_eq!(mirror.name, "default/shadow:80");
+            assert_eq!(mirror.endpoints, vec!["10.0.1.1:8080".parse::<SocketAddr>().unwrap()]);
+            assert_eq!(mirror.protocol, core::BackendProtocol::H2c);
+        }
+        assert_eq!(served.backends[0].protocol, core::BackendProtocol::Http1);
+    }
+
+    #[test]
+    fn a_filter_that_cannot_be_served_rejects_the_route() {
+        let rule = |rule: Value| json!({"parentRefs": [{"name": "edge"}], "rules": [rule]});
+        let new_prefix = json!({"type": "URLRewrite", "urlRewrite": {
+            "path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/new"},
+        }});
+        let full_path = |path: &str| {
+            json!({"type": "RequestRedirect", "requestRedirect": {
+                "path": {"type": "ReplaceFullPath", "replaceFullPath": path},
+            }})
+        };
+        let rules = [
+            // A new prefix where a match is no prefix.
+            rule(json!({"matches": [{"path": {"type": "Exact", "value": "/a"}}], "filters": [new_prefix.clone()]})),
+            rule(json!({
+                "matches": [{"path": {"value": "/a"}}, {"path": {"type": "RegularExpression", "value": "/b.*"}}],
+                "filters": [new_prefix.clone()],
+            })),
+            rule(json!({"filters": [full_path("no-slash")]})),
+            rule(json!({"filters": [full_path("/a?b=c")]})),
+            rule(json!({"filters": [full_path("/a b")]})),
+            rule(json!({"filters": [full_path("/a"), new_prefix.clone()]})),
+            rule(json!({"matches": [{"queryParams": [{"type": "RegularExpression", "name": "a", "value": "b.*"}]}]})),
+            rule(json!({
+                "matches": [{"path": {"type": "Exact", "value": "/a"}}],
+                "backendRefs": [{"name": "web", "port": 80, "filters": [new_prefix.clone()]}],
+            })),
+            rule(json!({"backendRefs": [{"name": "web", "port": 80, "filters": [full_path("/a")]}]})),
+            rule(json!({"filters": [{"type": "CORS", "cors": {"allowHeaders": ["not a name"]}}]})),
+            rule(json!({"filters": [{"type": "RequestMirror", "requestMirror": {
+                "backendRef": {"name": "web", "port": 80}, "fraction": {"numerator": 5, "denominator": 4},
+            }}]})),
+        ];
+        let count = rules.len();
+        let routes = rules.into_iter().enumerate().map(|(index, spec)| route(&format!("r{index}"), spec));
+        let out = translate(&world(routes.collect()), CONTROLLER);
+        assert_eq!(out.routes.len(), count);
+        for (index, route) in out.routes.iter().enumerate() {
+            assert_eq!(reason(&route.parents[0].accepted), "UnsupportedValue", "rule {index}");
+        }
+        assert_eq!(out.gateways[0].listeners[0].attached_routes, 0);
+
+        // The default match is a prefix, so a new prefix goes with it.
+        let fine = translate(&world(vec![route("fine", rule(json!({"filters": [new_prefix]})))]), CONTROLLER);
+        assert_eq!(fine.routes[0].parents[0].accepted, Ok(()));
     }
 
     #[test]

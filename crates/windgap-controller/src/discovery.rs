@@ -399,23 +399,15 @@ mod tests {
     fn route(name: &str, endpoint: &str) -> Arc<core::Route> {
         Arc::new(core::Route {
             name: name.into(),
-            hostnames: vec![],
-            matches: vec![core::RouteMatch {
-                path: core::PathMatch::Prefix("/".into()),
-                method: None,
-                headers: vec![],
-            }],
-            request_headers: core::HeaderModifier::default(),
-            response_headers: core::HeaderModifier::default(),
-            redirect: None,
+            matches: vec![core::RouteMatch::default()],
             backends: vec![core::Backend {
                 name: "default/web:80".into(),
                 weight: 1,
                 resolved: true,
                 endpoints: vec![endpoint.parse().unwrap()],
+                ..Default::default()
             }],
-            timeouts: core::Timeouts::default(),
-            retry: None,
+            ..Default::default()
         })
     }
 

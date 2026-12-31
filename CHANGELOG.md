@@ -6,6 +6,17 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+### Added
+
+- **URL rewrites.** The `URLRewrite` filter of an `HTTPRoute` changes the host or the path of a request before it goes to the backend, with `ReplaceFullPath` or `ReplacePrefixMatch`. See [docs/gateway-api.md](docs/gateway-api.md#rewrites-and-new-paths).
+- **Redirects to another path.** `RequestRedirect` takes a `path`, in the same two ways.
+- **Matches on query parameters**, by exact name and value.
+- **Filters on a `backendRef`.** `RequestHeaderModifier`, `ResponseHeaderModifier` and `URLRewrite` on one backend of a rule apply to the requests that go to that backend.
+- **CORS.** The `CORS` filter answers a browser's preflight requests at the proxy and adds the CORS headers to the answers of a rule. See [docs/gateway-api.md](docs/gateway-api.md#cors).
+- **Mirrors.** The `RequestMirror` filter sends a copy of a rule's requests, or of a share of them, to another Service. A request does not wait for its copy. See [docs/gateway-api.md](docs/gateway-api.md#mirrors).
+- **HTTP/2 without TLS.** A Service port with `appProtocol: kubernetes.io/h2c` is spoken to in HTTP/2, and a client can start with HTTP/2 on an `HTTP` listener. See [docs/gateway-api.md](docs/gateway-api.md#http2-without-tls).
+- **Eleven more Gateway API features pass their conformance tests** and are named in the GatewayClass status: 49 tests of 32 extended features now. See [docs/gateway-api.md](docs/gateway-api.md#conformance).
+
 ## 0.4.0
 
 ### Breaking changes

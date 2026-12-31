@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 
+use crate::cors::Cors;
 use crate::host::normalize_host;
 
 /// Everything one Gateway's proxies need to route traffic.
@@ -44,7 +45,7 @@ impl fmt::Debug for Tls {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Route {
     pub name: String,
     /// Empty means every host. `*.example.com` matches any subdomain.
@@ -56,10 +57,16 @@ pub struct Route {
     pub response_headers: HeaderModifier,
     /// When set, the route answers with a redirect and has no backends.
     pub redirect: Option<Redirect>,
+    /// When set, the request goes to a backend with another host or path.
+    pub rewrite: Option<Rewrite>,
     pub backends: Vec<Backend>,
     pub timeouts: Timeouts,
     /// When set, a try at a backend that fails is made again.
     pub retry: Option<Retry>,
+    /// When set, the route answers what a browser asks about other origins.
+    pub cors: Option<Cors>,
+    /// Backends that get a copy of the route's requests.
+    pub mirrors: Vec<Mirror>,
 }
 
 /// Timeouts of a route. `None` is no limit.
@@ -101,11 +108,13 @@ impl Retry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RouteMatch {
     pub path: PathMatch,
     pub method: Option<Method>,
     pub headers: Vec<HeaderMatch>,
+    /// All must match.
+    pub query: Vec<QueryMatch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +124,13 @@ pub enum PathMatch {
     Prefix(String),
     /// A regular expression that has to match the whole path, see [`path_regex`].
     Regex(String),
+}
+
+impl Default for PathMatch {
+    /// Every path.
+    fn default() -> Self {
+        Self::Prefix("/".to_string())
+    }
 }
 
 /// The largest compiled form of one expression, in bytes.
@@ -137,6 +153,59 @@ pub fn path_regex(pattern: &str) -> Result<regex::Regex, String> {
 pub struct HeaderMatch {
     pub name: HeaderName,
     pub value: String,
+}
+
+/// A query parameter with the value it has to have. Where a request has the
+/// parameter more than once, its first value counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryMatch {
+    pub name: String,
+    pub value: String,
+}
+
+impl QueryMatch {
+    /// Whether the query string of a request, without the `?`, meets this.
+    pub fn matches(&self, query: &str) -> bool {
+        let first = form_urlencoded::parse(query.as_bytes()).find(|(name, _)| *name == self.name);
+        first.is_some_and(|(_, value)| value == self.value)
+    }
+}
+
+/// Another path for a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathModifier {
+    /// The whole path.
+    Full(String),
+    /// In place of the prefix that the request met.
+    Prefix(String),
+}
+
+impl PathModifier {
+    /// The path for a request for `path` that met `matched`.
+    pub fn apply(&self, matched: &PathMatch, path: &str) -> String {
+        let (replacement, rest) = match (self, matched) {
+            (Self::Full(full), _) => (full.as_str(), ""),
+            (Self::Prefix(replacement), PathMatch::Prefix(prefix)) => {
+                let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
+                // The rest is empty or starts at a slash: the prefix matched.
+                (replacement.trim_end_matches('/'), path.strip_prefix(prefix).unwrap_or(path))
+            }
+            // No prefix to take away.
+            (Self::Prefix(_), _) => ("", path),
+        };
+        match (replacement.is_empty(), rest.is_empty()) {
+            (true, true) => "/".to_string(),
+            _ => format!("{replacement}{rest}"),
+        }
+    }
+}
+
+/// What changes in a request on its way to a backend.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Rewrite {
+    /// In place of the request's host.
+    pub hostname: Option<String>,
+    pub path: Option<PathModifier>,
 }
 
 /// Header changes, applied in this order: set, add, remove.
@@ -162,12 +231,15 @@ pub struct Redirect {
     pub scheme: Option<String>,
     pub hostname: Option<String>,
     pub port: Option<u16>,
+    /// Unset keeps the request's path.
+    pub path: Option<PathModifier>,
     pub status: StatusCode,
 }
 
 impl Redirect {
     /// The `Location` for a request that arrived with `scheme` and `host` on
-    /// the Gateway port `listener_port`. The path and query are kept.
+    /// the Gateway port `listener_port`. `path_and_query` is where it goes
+    /// on that host: see [`PathModifier::apply`] for a redirect with a path.
     pub fn location(&self, scheme: &str, host: &str, listener_port: u16, path_and_query: &str) -> String {
         let scheme = self.scheme.as_deref().unwrap_or(scheme);
         let host = self.hostname.clone().unwrap_or_else(|| normalize_host(host).into_owned());
@@ -189,13 +261,42 @@ impl Redirect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Backend {
     pub name: String,
     pub weight: u32,
     /// False when the backendRef could not be resolved.
     pub resolved: bool,
     pub endpoints: Vec<SocketAddr>,
+    /// Applied after the route's own, to the requests this backend gets.
+    pub request_headers: HeaderModifier,
+    /// Applied after the route's own, to the answers of this backend.
+    pub response_headers: HeaderModifier,
+    /// For the requests this backend gets. A part it names goes before the
+    /// same part of the route's rewrite.
+    pub rewrite: Option<Rewrite>,
+    pub protocol: BackendProtocol,
+}
+
+/// A backend that gets a copy of the requests of a route. What it answers
+/// is dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Mirror {
+    pub name: String,
+    pub endpoints: Vec<SocketAddr>,
+    pub protocol: BackendProtocol,
+    /// Of every `denominator` requests, `numerator` are copied.
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+/// What a backend speaks on a connection without TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackendProtocol {
+    #[default]
+    Http1,
+    /// HTTP/2 from the first byte, as `appProtocol: kubernetes.io/h2c` says.
+    H2c,
 }
 
 #[cfg(test)]
@@ -207,8 +308,50 @@ mod tests {
             scheme: scheme.map(str::to_string),
             hostname: hostname.map(str::to_string),
             port,
+            path: None,
             status: StatusCode::FOUND,
         }
+    }
+
+    #[test]
+    fn a_query_parameter_matches_by_its_first_value() {
+        let color = QueryMatch { name: "color".into(), value: "dark blue".into() };
+        assert!(color.matches("color=dark%20blue"));
+        assert!(color.matches("size=1&color=dark+blue&color=red"));
+        assert!(!color.matches("color=red&color=dark+blue"));
+        assert!(!color.matches("Color=dark+blue"));
+        assert!(!color.matches("colors=dark+blue"));
+        assert!(!color.matches(""));
+        let empty = QueryMatch { name: "debug".into(), value: String::new() };
+        assert!(empty.matches("debug") && empty.matches("debug=") && !empty.matches("debug=1"));
+    }
+
+    #[test]
+    fn a_new_prefix_keeps_the_rest_of_the_path() {
+        let prefix = |prefix: &str, to: &str, path: &str| {
+            PathModifier::Prefix(to.to_string()).apply(&PathMatch::Prefix(prefix.to_string()), path)
+        };
+        // The table of the Gateway API for ReplacePrefixMatch.
+        assert_eq!(prefix("/foo", "/xyz", "/foo/bar"), "/xyz/bar");
+        assert_eq!(prefix("/foo", "/xyz/", "/foo/bar"), "/xyz/bar");
+        assert_eq!(prefix("/foo/", "/xyz", "/foo/bar"), "/xyz/bar");
+        assert_eq!(prefix("/foo/", "/xyz/", "/foo/bar"), "/xyz/bar");
+        assert_eq!(prefix("/foo", "/xyz", "/foo"), "/xyz");
+        assert_eq!(prefix("/foo/", "/xyz", "/foo/"), "/xyz/");
+        assert_eq!(prefix("/foo", "/", "/foo/bar"), "/bar");
+        assert_eq!(prefix("/foo", "/", "/foo"), "/");
+        assert_eq!(prefix("/foo/", "", "/foo/bar"), "/bar");
+        assert_eq!(prefix("/foo", "", "/foo/"), "/");
+        assert_eq!(prefix("/foo", "", "/foo"), "/");
+        assert_eq!(prefix("/", "/api", "/users"), "/api/users");
+        assert_eq!(prefix("/", "/api", "/"), "/api/");
+
+        let full = PathModifier::Full("/new".to_string());
+        assert_eq!(full.apply(&PathMatch::Prefix("/foo".into()), "/foo/bar"), "/new");
+        assert_eq!(full.apply(&PathMatch::Exact("/foo".into()), "/foo"), "/new");
+        // A match that is no prefix has nothing to take away.
+        let other = PathModifier::Prefix("/xyz".to_string());
+        assert_eq!(other.apply(&PathMatch::Exact("/foo".into()), "/foo"), "/foo");
     }
 
     #[test]

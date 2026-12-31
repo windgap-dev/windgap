@@ -16,7 +16,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
-use windgap_core::{HeaderModifier, Listener, PathMatch, Redirect, Retry, Route, RouteMatch, RoutingTable, Snapshot};
+use windgap_core::{
+    BackendProtocol, Cors, HeaderModifier, Listener, Mirror, PathMatch, PathModifier, QueryMatch, Redirect, Retry,
+    Rewrite, Route, RouteMatch, RoutingTable, Snapshot,
+};
 
 use crate::access::{AccessLog, Sink};
 use crate::admin::Admin;
@@ -167,19 +170,15 @@ fn http(routes: Vec<Route>) -> Snapshot {
 fn route(path: &str, endpoints: &[SocketAddr]) -> Route {
     Route {
         name: format!("default/test{path}"),
-        hostnames: vec![],
-        matches: vec![RouteMatch { path: PathMatch::Prefix(path.into()), method: None, headers: vec![] }],
-        request_headers: HeaderModifier::default(),
-        response_headers: HeaderModifier::default(),
-        redirect: None,
+        matches: vec![RouteMatch { path: PathMatch::Prefix(path.into()), ..RouteMatch::default() }],
         backends: vec![windgap_core::Backend {
             name: "backend".into(),
             weight: 1,
             resolved: true,
             endpoints: endpoints.to_vec(),
+            ..windgap_core::Backend::default()
         }],
-        timeouts: windgap_core::Timeouts::default(),
-        retry: None,
+        ..Route::default()
     }
 }
 
@@ -493,6 +492,7 @@ async fn requests_are_routed_or_answered_by_the_proxy() {
         scheme: Some("https".into()),
         hostname: None,
         port: None,
+        path: None,
         status: StatusCode::MOVED_PERMANENTLY,
     });
     let plain = route("/plain", &[backend.addr]);
@@ -541,6 +541,250 @@ async fn requests_are_routed_or_answered_by_the_proxy() {
             ),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_route_sends_a_request_on_with_another_path_and_host() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let mut strip = route("/api", &[backend.addr]);
+    strip.rewrite =
+        Some(Rewrite { hostname: Some("inside.test".into()), path: Some(PathModifier::Prefix(String::new())) });
+    let mut swap = route("/v1", &[backend.addr]);
+    swap.rewrite = Some(Rewrite { hostname: None, path: Some(PathModifier::Prefix("/v2/".into())) });
+    let mut whole = route("/status", &[backend.addr]);
+    whole.rewrite = Some(Rewrite { hostname: None, path: Some(PathModifier::Full("/healthz".into())) });
+    let mut host = route("/host", &[backend.addr]);
+    host.rewrite = Some(Rewrite { hostname: Some("other.test".into()), path: None });
+    // A rewrite and a header change of the same route: the rewrite names the host.
+    host.request_headers.set = vec![(HeaderName::from_static("host"), HeaderValue::from_static("header.test"))];
+    let proxy = Proxy::start(http(vec![strip, swap, whole, host, route("/", &[backend.addr])]), limits()).await;
+
+    let paths = [
+        ("/api/users?page=2", "/users?page=2", "inside.test"),
+        ("/api", "/", "inside.test"),
+        ("/api?x=1", "/?x=1", "inside.test"),
+        ("/v1/items/7", "/v2/items/7", "test.local"),
+        ("/v1", "/v2", "test.local"),
+        ("/status/deep?probe=1", "/healthz?probe=1", "test.local"),
+        ("/host/kept?a=b", "/host/kept?a=b", "other.test"),
+        ("/plain/kept", "/plain/kept", "test.local"),
+    ];
+    for (sent, _, _) in paths {
+        assert_eq!(get(proxy.http(), sent).await.status, 200, "{sent}");
+    }
+    let hits = backend.hits();
+    assert_eq!(hits.len(), paths.len());
+    for (hit, (sent, wanted, host)) in hits.iter().zip(paths) {
+        assert_eq!(hit.path, wanted, "{sent}");
+        assert_eq!(header(&hit.head, "host"), Some(host), "{sent}");
+    }
+    // The log has the path the client asked for.
+    assert!(proxy.access_log()[0].contains("path=\"/api/users\" status=200"), "{:?}", proxy.access_log()[0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_can_name_another_path() {
+    let redirect = |path: PathModifier| Redirect {
+        scheme: None,
+        hostname: None,
+        port: None,
+        path: Some(path),
+        status: StatusCode::FOUND,
+    };
+    let mut prefix = route("/old", &[]);
+    prefix.backends.clear();
+    prefix.redirect = Some(redirect(PathModifier::Prefix("/new".into())));
+    let mut whole = route("/login", &[]);
+    whole.backends.clear();
+    whole.redirect = Some(Redirect {
+        hostname: Some("accounts.test".into()),
+        status: StatusCode::PERMANENT_REDIRECT,
+        ..redirect(PathModifier::Full("/sign-in".into()))
+    });
+    let proxy = Proxy::start(http(vec![prefix, whole]), limits()).await;
+
+    let location = |path: &'static str| {
+        let port = proxy.http();
+        async move {
+            let got = get(port, path).await;
+            (got.status, got.header("location").map(str::to_string))
+        }
+    };
+    let to = |location: &str| Some(location.to_string());
+    assert_eq!(location("/old/page?x=1").await, (302, to("http://test.local/new/page?x=1")));
+    assert_eq!(location("/old").await, (302, to("http://test.local/new")));
+    assert_eq!(location("/old/").await, (302, to("http://test.local/new/")));
+    assert_eq!(location("/login/now?next=%2Fhome").await, (308, to("http://accounts.test/sign-in?next=%2Fhome")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_query_parameter_picks_the_route_and_a_backend_has_its_own_headers() {
+    let one = Upstream::start(|_, _| Reply { body: b"one".to_vec(), ..reply(200) }).await;
+    let two = Upstream::start(|_, _| Reply { body: b"two".to_vec(), ..reply(200) }).await;
+    let named = |name: &'static str, addr: SocketAddr| windgap_core::Backend {
+        name: name.into(),
+        weight: 1,
+        resolved: true,
+        endpoints: vec![addr],
+        request_headers: HeaderModifier {
+            set: vec![(HeaderName::from_static("x-backend"), HeaderValue::from_static(name))],
+            remove: vec![HeaderName::from_static("x-secret")],
+            ..HeaderModifier::default()
+        },
+        response_headers: HeaderModifier {
+            set: vec![(HeaderName::from_static("x-served-by"), HeaderValue::from_static(name))],
+            ..HeaderModifier::default()
+        },
+        // The backend's own path under the route's host.
+        rewrite: Some(Rewrite { hostname: None, path: Some(PathModifier::Prefix(format!("/{name}"))) }),
+        ..windgap_core::Backend::default()
+    };
+    let mut split = route("/split", &[]);
+    split.backends = vec![named("one", one.addr), named("two", two.addr)];
+    split.request_headers.set = vec![(HeaderName::from_static("x-route"), HeaderValue::from_static("split"))];
+    split.rewrite = Some(Rewrite { hostname: Some("split.test".into()), path: Some(PathModifier::Full("/x".into())) });
+    let mut beta = route("/", &[two.addr]);
+    beta.matches[0].query = vec![QueryMatch { name: "version".into(), value: "beta 2".into() }];
+    let proxy = Proxy::start(http(vec![split, beta, route("/", &[one.addr])]), limits()).await;
+
+    // The headers of a backend go with the requests that it gets.
+    let headers = "connection: close\r\nx-secret: hidden\r\n";
+    for _ in 0..24 {
+        let got = exchange(proxy.http(), &request("GET", "/split/page?n=1", headers, b"")).await;
+        assert_eq!(got.status, 200);
+        assert_eq!(got.header("x-served-by").map(str::as_bytes), Some(got.body.as_slice()));
+    }
+    assert_eq!(one.hits().len() + two.hits().len(), 24);
+    for (name, upstream) in [("one", &one), ("two", &two)] {
+        assert!(!upstream.hits().is_empty(), "{name} got no request");
+        for hit in upstream.hits() {
+            assert_eq!(header(&hit.head, "x-backend"), Some(name));
+            assert_eq!(header(&hit.head, "x-route"), Some("split"));
+            assert!(header(&hit.head, "x-secret").is_none());
+            assert_eq!(hit.path, format!("/{name}/page?n=1"));
+            assert_eq!(header(&hit.head, "host"), Some("split.test"));
+        }
+    }
+
+    let served = |path: &'static str| {
+        let port = proxy.http();
+        async move { String::from_utf8(get(port, path).await.body).unwrap() }
+    };
+    assert_eq!(served("/page").await, "one");
+    assert_eq!(served("/page?version=beta%202").await, "two");
+    assert_eq!(served("/page?a=b&version=beta+2").await, "two");
+    assert_eq!(served("/page?version=beta").await, "one");
+    assert_eq!(served("/page?version=beta&version=beta+2").await, "one");
+    // A backend without header changes leaves the answer alone.
+    assert!(get(proxy.http(), "/page").await.header("x-served-by").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_is_told_which_origins_may_read_an_answer() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    let mut open = route("/", &[backend.addr]);
+    open.cors = Some(Cors {
+        allow_origins: names(&["https://*.shop.test"]),
+        allow_credentials: true,
+        allow_methods: names(&["GET", "PUT"]),
+        allow_headers: names(&["x-ask"]),
+        expose_headers: names(&["x-from"]),
+        max_age: 600,
+    });
+    let proxy = Proxy::start(http(vec![open]), limits()).await;
+    let preflight = |origin: &str| {
+        let asks = "access-control-request-method: PUT\r\naccess-control-request-headers: x-ask\r\n";
+        request("OPTIONS", "/cart", &format!("origin: {origin}\r\n{asks}connection: close\r\n"), b"")
+    };
+
+    // The proxy answers a preflight by itself.
+    let allowed = exchange(proxy.http(), &preflight("https://www.shop.test")).await;
+    assert_eq!(allowed.status, 204);
+    assert_eq!(allowed.header("access-control-allow-origin"), Some("https://www.shop.test"));
+    assert_eq!(allowed.header("access-control-allow-credentials"), Some("true"));
+    assert_eq!(allowed.header("access-control-allow-methods"), Some("GET, PUT"));
+    assert_eq!(allowed.header("access-control-allow-headers"), Some("x-ask"));
+    assert_eq!(allowed.header("access-control-max-age"), Some("600"));
+    let refused = exchange(proxy.http(), &preflight("https://evil.test")).await;
+    assert_eq!(refused.status, 204);
+    assert_eq!(refused.header("access-control-allow-origin"), None);
+    assert_eq!(refused.header("access-control-allow-methods"), None);
+    assert!(backend.hits().is_empty());
+
+    // A request goes to the backend, and its answer says who may read it.
+    let from = |origin: &str| request("GET", "/cart", &format!("origin: {origin}\r\nconnection: close\r\n"), b"");
+    let allowed = exchange(proxy.http(), &from("https://www.shop.test")).await;
+    assert_eq!((allowed.status, allowed.body.as_slice()), (200, b"ok".as_slice()));
+    assert_eq!(allowed.header("access-control-allow-origin"), Some("https://www.shop.test"));
+    assert_eq!(allowed.header("access-control-allow-credentials"), Some("true"));
+    assert_eq!(allowed.header("access-control-expose-headers"), Some("x-from"));
+    assert_eq!(allowed.header("vary"), Some("origin"));
+    let refused = exchange(proxy.http(), &from("https://evil.test")).await;
+    assert_eq!(refused.status, 200);
+    assert_eq!(refused.header("access-control-allow-origin"), None);
+    assert_eq!(refused.header("vary"), Some("origin"));
+    // An OPTIONS request that is no preflight is the backend's to answer.
+    let plain = exchange(proxy.http(), &request("OPTIONS", "/cart", "connection: close\r\n", b"")).await;
+    assert_eq!(plain.status, 200);
+    assert_eq!(backend.hits().len(), 3);
+}
+
+/// Waits until a backend has had `count` requests.
+async fn hits_of(backend: &Upstream, count: usize) -> Vec<Hit> {
+    let started = Instant::now();
+    while backend.hits().len() < count && started.elapsed() < PATIENCE {
+        tokio::time::sleep(ms(10)).await;
+    }
+    backend.hits()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mirror_gets_a_copy_and_its_answer_is_dropped() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    // Slower than the backend, and with another answer.
+    let shadow = Upstream::start(|_, _| Reply { after: ms(300), body: b"shadow".to_vec(), ..reply(500) }).await;
+    let rare = Upstream::start(|_, _| reply(200)).await;
+    let mirror = |to: &Upstream, numerator, denominator| Mirror {
+        name: "shadow".into(),
+        endpoints: vec![to.addr],
+        numerator,
+        denominator,
+        ..Mirror::default()
+    };
+    let mut copied = route("/", &[backend.addr]);
+    copied.request_headers.set = vec![(HeaderName::from_static("x-route"), HeaderValue::from_static("copied"))];
+    copied.rewrite = Some(Rewrite { hostname: None, path: Some(PathModifier::Prefix("/v2".into())) });
+    copied.mirrors = vec![mirror(&shadow, 1, 1), mirror(&rare, 1, 4), mirror(&rare, 1, 1)];
+    // A mirror that takes no connection changes nothing.
+    copied.mirrors[2].endpoints = vec![refusing()];
+    let proxy = Proxy::start(http(vec![copied]), limits()).await;
+
+    let got = send(proxy.http(), "POST", "/orders?id=7", b"an order").await;
+    assert_eq!((got.status, got.body.as_slice()), (200, b"ok".as_slice()));
+    assert!(got.took < ms(300), "the request waited for its mirror: {:?}", got.took);
+    let copies = hits_of(&shadow, 1).await;
+    assert_eq!(copies.len(), 1);
+    // The copy is what the route makes of the request.
+    assert_eq!((copies[0].method.as_str(), copies[0].path.as_str()), ("POST", "/v2/orders?id=7"));
+    assert_eq!(copies[0].body, b"an order");
+    assert_eq!(header(&copies[0].head, "x-route"), Some("copied"));
+    assert_eq!(header(&copies[0].head, "host"), Some("test.local"));
+
+    // A request without a body is copied as well, and one in four to `rare`.
+    for _ in 0..7 {
+        assert_eq!(get(proxy.http(), "/").await.status, 200);
+    }
+    assert_eq!(hits_of(&shadow, 8).await.len(), 8);
+    assert_eq!(hits_of(&rare, 2).await.len(), 2);
+    assert_eq!(backend.hits().len(), 8);
+
+    // A body too large to keep is not copied.
+    let large = vec![b'x'; crate::mirror::BODY_MOST + 1];
+    assert_eq!(send(proxy.http(), "POST", "/large", &large).await.status, 200);
+    assert_eq!(hits_of(&backend, 9).await.len(), 9);
+    tokio::time::sleep(ms(200)).await;
+    assert_eq!(shadow.hits().len(), 8);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1017,6 +1261,61 @@ async fn http2_requests_share_a_connection_and_are_tried_again() {
     assert_eq!(hits.len(), 3);
     assert_eq!(hits[0].body, if hits[0].path == "/one" { b"first body".as_slice() } else { b"second body" });
     assert_eq!(hits.iter().filter(|hit| hit.path == hits[0].path).count(), 2);
+}
+
+/// A backend that speaks HTTP/2 from the first byte, without TLS. It answers
+/// with the path it was asked for.
+async fn http2_only() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                // An HTTP/1 request is no preface: the handshake fails.
+                let Ok(mut connection) = h2::server::handshake(stream).await else { return };
+                while let Some(Ok((asked, mut answering))) = connection.accept().await {
+                    let body = bytes::Bytes::from(asked.uri().path().to_string());
+                    let head = http::Response::builder().status(200).body(()).unwrap();
+                    if let Ok(mut sending) = answering.send_response(head, false) {
+                        let _ = sending.send_data(body, true);
+                    }
+                }
+            });
+        }
+    });
+    backend
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_without_tls_works_to_a_backend_and_from_a_client() {
+    let mut over_http2 = route("/", &[http2_only().await]);
+    over_http2.backends[0].protocol = BackendProtocol::H2c;
+    let plain = Upstream::start(|_, _| reply(200)).await;
+    let proxy = Proxy::start(http(vec![over_http2, route("/p", &[plain.addr])]), limits()).await;
+
+    // An HTTP/1 client reaches a backend that speaks HTTP/2 only.
+    let got = get(proxy.http(), "/from-http1").await;
+    assert_eq!((got.status, dechunk(&got.body)), (200, Some(b"/from-http1".to_vec())));
+
+    // A client that starts with an HTTP/2 preface is answered in HTTP/2.
+    let stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
+    let (mut client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
+    tokio::spawn(connection);
+    let head = http::Request::builder().uri("http://test.local/from-http2").body(()).unwrap();
+    let (answer, _) = client.send_request(head, true).unwrap();
+    let answer = tokio::time::timeout(PATIENCE, answer).await.expect("an answer in time").expect("an answer");
+    assert_eq!(answer.status(), 200);
+    let mut receiving = answer.into_body();
+    let part = receiving.data().await.expect("a body").expect("the body");
+    assert_eq!(part.as_ref(), b"/from-http2");
+
+    // An HTTP/1 request shorter than a preface is read at once.
+    let short = exchange(proxy.http(), b"GET /p HTTP/1.0\r\n\r\n").await;
+    assert_eq!(short.status, 200);
+    assert!(short.took < SLACK, "the short request took {:?}", short.took);
+    // So is one that starts like a preface and is none.
+    let near = exchange(proxy.http(), b"PRI * HTTP/1.1\r\nhost: test.local\r\nconnection: close\r\n\r\n").await;
+    assert_ne!(near.status, 0);
 }
 
 /// A backend that answers an upgrade and sends back what it gets.

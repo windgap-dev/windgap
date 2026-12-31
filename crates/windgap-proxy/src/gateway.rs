@@ -5,16 +5,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use http::header::{CONTENT_LENGTH, HOST, LOCATION};
+use http::header::{
+    ACCESS_CONTROL_REQUEST_HEADERS, ACCESS_CONTROL_REQUEST_METHOD, CONTENT_LENGTH, HOST, LOCATION, ORIGIN, VARY,
+};
+use http::{HeaderName, HeaderValue, Method};
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::protocols::http::ServerSession;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorSource, ErrorType, Result};
-use windgap_core::{CompiledRoute, Pick, Redirect, RequestView, RoutingTable};
+use windgap_core::{
+    BackendProtocol, CompiledRoute, HeaderModifier, PathMatch, PathModifier, Pick, Redirect, RequestView, RoutingTable,
+};
 
 use crate::access::{AccessLog, Entry};
 use crate::drain::{InFlight, Lifecycle};
+use crate::mirror::{Mirrored, Mirrors, Waits};
 use crate::tls::ServerName;
 
 /// A port the proxy listens on.
@@ -35,6 +41,7 @@ pub struct Gateway {
     timeouts: Timeouts,
     limits: Limits,
     access: Arc<AccessLog>,
+    mirrors: Arc<Mirrors>,
 }
 
 /// How long the proxy waits. `None` is no limit.
@@ -63,6 +70,10 @@ pub struct Limits {
 pub struct Ctx {
     route: Option<Arc<CompiledRoute>>,
     upstream: Option<SocketAddr>,
+    /// The place in the route of the backend that `upstream` is of.
+    backend: Option<usize>,
+    /// The place in the route of the match that the request met.
+    matcher: usize,
     /// When the route's request timeout ends.
     deadline: Option<Instant>,
     /// When the time of the current try at a backend ends.
@@ -76,14 +87,23 @@ pub struct Ctx {
     answer_dropped: bool,
     /// Bytes the request's body may still have.
     body_left: Option<u64>,
+    /// The origin of a request that may read the answer of a route with a
+    /// CORS filter.
+    origin: Option<HeaderValue>,
+    /// A copy for the route's mirrors, until the whole body has arrived.
+    mirrored: Option<Box<Mirrored>>,
     /// Keeps the shutdown waiting for this request.
     _in_flight: InFlight,
 }
 
 /// What a request gets after routing.
 enum Outcome {
-    Forward(SocketAddr),
+    /// To an endpoint of the backend at a place in the route.
+    Forward(SocketAddr, usize),
     Redirect(http::StatusCode, String),
+    /// The answer to a browser that asks what another origin may do, with
+    /// the headers that say so.
+    Preflight(Vec<(HeaderName, HeaderValue)>),
     Fail(u16),
 }
 
@@ -96,7 +116,13 @@ impl Gateway {
         limits: Limits,
         access: Arc<AccessLog>,
     ) -> Self {
-        Self { table, listeners, lifecycle, timeouts, limits, access }
+        Self { table, listeners, lifecycle, timeouts, limits, access, mirrors: Mirrors::new() }
+    }
+
+    /// The gateway for one more runtime: it keeps its own connections to
+    /// mirrors.
+    pub fn for_runtime(&self) -> Self {
+        Self { mirrors: Mirrors::new(), ..self.clone() }
     }
 
     pub fn limits(&self) -> Limits {
@@ -137,19 +163,63 @@ impl Gateway {
         {
             return Outcome::Fail(421);
         }
-        let view = RequestView { host, method: &req.method, path: req.uri.path(), headers: &req.headers };
-        let Some(route) = table.find(listener.gateway_port, &view) else { return Outcome::Fail(404) };
+        let (path, query) = (req.uri.path(), req.uri.query());
+        let view = RequestView { host, method: &req.method, path, query, headers: &req.headers };
+        let Some(found) = table.find(listener.gateway_port, &view) else { return Outcome::Fail(404) };
+        let route = found.route;
         ctx.route = Some(route.clone());
         ctx.deadline = route.timeouts().request.map(|limit| Instant::now() + limit);
 
+        ctx.matcher = found.matcher;
+        if let (Some(cors), Some(origin)) = (route.cors(), req.headers.get(ORIGIN)) {
+            let allowed = cors.allows(origin);
+            if let (&Method::OPTIONS, Some(method)) = (&req.method, req.headers.get(ACCESS_CONTROL_REQUEST_METHOD)) {
+                // The backend does not see a preflight. One from an origin
+                // that is not allowed gets an answer that allows nothing.
+                let asked = req.headers.get(ACCESS_CONTROL_REQUEST_HEADERS);
+                return Outcome::Preflight(if allowed { cors.preflight(origin, method, asked) } else { Vec::new() });
+            }
+            ctx.origin = allowed.then(|| origin.clone());
+        }
         if let Some(redirect) = route.redirect() {
-            return Outcome::Redirect(redirect.status, location(redirect, listener, host, req));
+            let matched = route.matched(found.matcher).map(|matched| &matched.path);
+            return Outcome::Redirect(redirect.status, location(redirect, listener, host, matched, req));
         }
         match route.pick() {
-            Pick::Endpoint(addr) => Outcome::Forward(addr),
+            Pick::Endpoint(addr, backend) => Outcome::Forward(addr, backend),
             Pick::NoEndpoints => Outcome::Fail(503),
             Pick::NoBackend => Outcome::Fail(500),
         }
+    }
+
+    fn mirror_waits(&self) -> Waits {
+        Waits { connect: self.timeouts.backend_connect, silence: self.timeouts.backend }
+    }
+
+    /// Starts the copies of a request for the mirrors of its route. A copy
+    /// has the route's header changes and rewrite, and none of a backend's.
+    fn mirror(&self, session: &mut Session, ctx: &mut Ctx) -> Result<()> {
+        let Some(route) = ctx.route.as_ref().filter(|route| route.has_mirrors()) else { return Ok(()) };
+        // The data of a WebSocket is no request to copy.
+        if session.is_upgrade_req() {
+            return Ok(());
+        }
+        let to = route.mirrors();
+        if to.is_empty() {
+            return Ok(());
+        }
+        let asked = session.req_header();
+        let mut head = asked.clone();
+        change_request(route.request_headers(), &mut head)?;
+        rewrite(route, None, ctx.matcher, asked, &mut head)?;
+        let mirrored = Mirrored::new(head, to);
+        if session.is_body_empty() {
+            self.mirrors.send(mirrored, self.mirror_waits());
+        } else {
+            // The body goes along as it arrives.
+            ctx.mirrored = Some(Box::new(mirrored));
+        }
+        Ok(())
     }
 
     /// Whether the route lets this request try a backend again. A request
@@ -202,10 +272,75 @@ fn error_status(error: &Error) -> u16 {
     }
 }
 
-fn location(redirect: &Redirect, listener: Listener, host: &str, req: &RequestHeader) -> String {
+fn location(
+    redirect: &Redirect,
+    listener: Listener,
+    host: &str,
+    matched: Option<&PathMatch>,
+    req: &RequestHeader,
+) -> String {
     let scheme = if listener.tls { "https" } else { "http" };
-    let path_and_query = req.uri.path_and_query().map_or("/", |p| p.as_str());
-    redirect.location(scheme, host, listener.gateway_port, path_and_query)
+    let path_and_query = match (&redirect.path, matched) {
+        (Some(new_path), Some(matched)) => target(new_path, matched, req),
+        _ => req.uri.path_and_query().map_or("/", |p| p.as_str()).to_string(),
+    };
+    redirect.location(scheme, host, listener.gateway_port, &path_and_query)
+}
+
+/// The path and query of a request after `new_path`. The query stays.
+fn target(new_path: &PathModifier, matched: &PathMatch, req: &RequestHeader) -> String {
+    let path = new_path.apply(matched, req.uri.path());
+    match req.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    }
+}
+
+/// Gives `request` the host and the path that the route's rewrite names, or
+/// the rewrite of its backend at `place`. `asked` is the request as the
+/// client sent it.
+fn rewrite(
+    route: &CompiledRoute,
+    place: Option<usize>,
+    matcher: usize,
+    asked: &RequestHeader,
+    request: &mut RequestHeader,
+) -> Result<()> {
+    let (host, new_path) = route.rewrite(place);
+    if let Some(host) = host {
+        request.insert_header(HOST, host)?;
+    }
+    if let (Some(new_path), Some(matched)) = (new_path, route.matched(matcher)) {
+        let target = target(new_path, &matched.path, asked);
+        request.set_uri(target.parse().map_err(|_| status(500, "the route's new path is no path"))?);
+    }
+    Ok(())
+}
+
+fn change_request(changes: &HeaderModifier, request: &mut RequestHeader) -> Result<()> {
+    for (name, value) in &changes.set {
+        request.insert_header(name.clone(), value.clone())?;
+    }
+    for (name, value) in &changes.add {
+        request.append_header(name.clone(), value.clone())?;
+    }
+    for name in &changes.remove {
+        request.remove_header(name);
+    }
+    Ok(())
+}
+
+fn change_response(changes: &HeaderModifier, response: &mut ResponseHeader) -> Result<()> {
+    for (name, value) in &changes.set {
+        response.insert_header(name.clone(), value.clone())?;
+    }
+    for (name, value) in &changes.add {
+        response.append_header(name.clone(), value.clone())?;
+    }
+    for name in &changes.remove {
+        response.remove_header(name);
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -216,12 +351,16 @@ impl ProxyHttp for Gateway {
         Ctx {
             route: None,
             upstream: None,
+            backend: None,
+            matcher: 0,
             deadline: None,
             try_deadline: None,
             tries: 0,
             tried: Vec::new(),
             answer_dropped: false,
             body_left: None,
+            origin: None,
+            mirrored: None,
             _in_flight: self.lifecycle.track(),
         }
     }
@@ -246,9 +385,19 @@ impl ProxyHttp for Gateway {
         // The data of a WebSocket is no request body.
         ctx.body_left = self.limits.request_body.filter(|_| !session.is_upgrade_req());
         match self.route(session, ctx) {
-            Outcome::Forward(addr) => {
+            Outcome::Forward(addr, backend) => {
                 ctx.upstream = Some(addr);
+                ctx.backend = Some(backend);
+                self.mirror(session, ctx)?;
                 Ok(false)
+            }
+            Outcome::Preflight(headers) => {
+                let mut response = ResponseHeader::build(204, Some(headers.len()))?;
+                for (name, value) in headers {
+                    response.insert_header(name, value)?;
+                }
+                session.write_response_header(Box::new(response), true).await?;
+                Ok(true)
             }
             Outcome::Redirect(status, location) => {
                 let mut response = ResponseHeader::build(status, Some(2))?;
@@ -269,12 +418,22 @@ impl ProxyHttp for Gateway {
         &self,
         _session: &mut Session,
         body: &mut Option<bytes::Bytes>,
-        _end_of_stream: bool,
+        end_of_stream: bool,
         ctx: &mut Ctx,
     ) -> Result<()> {
-        let Some(left) = &mut ctx.body_left else { return Ok(()) };
-        let part = body.as_ref().map_or(0, |part| part.len() as u64);
-        *left = left.checked_sub(part).ok_or_else(|| status(413, "the request body is over the Gateway's limit"))?;
+        if let Some(left) = &mut ctx.body_left {
+            let part = body.as_ref().map_or(0, |part| part.len() as u64);
+            *left =
+                left.checked_sub(part).ok_or_else(|| status(413, "the request body is over the Gateway's limit"))?;
+        }
+        if let Some(mut mirrored) = ctx.mirrored.take() {
+            let fits = body.as_ref().is_none_or(|part| mirrored.push(part));
+            if fits && end_of_stream {
+                self.mirrors.send(*mirrored, self.mirror_waits());
+            } else if fits {
+                ctx.mirrored = Some(mirrored);
+            }
+        }
         Ok(())
     }
 
@@ -290,12 +449,14 @@ impl ProxyHttp for Gateway {
                 let wait = spread(retry.wait(u32::try_from(ctx.tries).unwrap_or(u32::MAX)));
                 tokio::time::sleep(left(ctx.deadline).map_or(wait, |left| wait.min(left))).await;
             }
-            addr = match route.pick_another(&ctx.tried) {
-                Pick::Endpoint(addr) => addr,
+            let backend;
+            (addr, backend) = match route.pick_another(&ctx.tried) {
+                Pick::Endpoint(addr, backend) => (addr, backend),
                 Pick::NoEndpoints => return Err(status(503, "no endpoint for a new try")),
                 Pick::NoBackend => return Err(status(500, "no backend for a new try")),
             };
             ctx.upstream = Some(addr);
+            ctx.backend = Some(backend);
         }
         let left = left(ctx.deadline);
         if left.is_some_and(|left| left.is_zero()) {
@@ -308,6 +469,11 @@ impl ProxyHttp for Gateway {
         ctx.tries += 1;
 
         let mut peer = HttpPeer::new(addr, false, String::new());
+        let protocol = ctx.backend.and_then(|place| route.backend(place)).map(|backend| backend.protocol);
+        if protocol == Some(BackendProtocol::H2c) {
+            // Without TLS nothing is agreed on: HTTP/2 is all that is offered.
+            peer.options.set_http_version(2, 2);
+        }
         let connect = sooner(self.timeouts.backend_connect, limit);
         let wait = sooner(self.timeouts.backend, limit);
         peer.options.connection_timeout = connect;
@@ -365,15 +531,18 @@ impl ProxyHttp for Gateway {
             return Err(status(code, "the backend answered with a status the route tries again"));
         }
         let Some(route) = &ctx.route else { return Ok(()) };
-        let headers = route.response_headers();
-        for (name, value) in &headers.set {
-            upstream_response.insert_header(name.clone(), value.clone())?;
+        change_response(route.response_headers(), upstream_response)?;
+        if let Some(backend) = ctx.backend.and_then(|place| route.backend(place)) {
+            change_response(&backend.response_headers, upstream_response)?;
         }
-        for (name, value) in &headers.add {
-            upstream_response.append_header(name.clone(), value.clone())?;
-        }
-        for name in &headers.remove {
-            upstream_response.remove_header(name);
+        if let Some(cors) = route.cors() {
+            if let Some(origin) = &ctx.origin {
+                for (name, value) in cors.answer(origin, upstream_response.headers.keys()) {
+                    upstream_response.insert_header(name, value)?;
+                }
+            }
+            // The answer is another one for another origin: a cache has to know.
+            upstream_response.append_header(VARY, "origin")?;
         }
         Ok(())
     }
@@ -395,22 +564,16 @@ impl ProxyHttp for Gateway {
 
     async fn upstream_request_filter(
         &self,
-        _session: &mut Session,
+        session: &mut Session,
         upstream_request: &mut RequestHeader,
         ctx: &mut Ctx,
     ) -> Result<()> {
         let Some(route) = &ctx.route else { return Ok(()) };
-        let headers = route.request_headers();
-        for (name, value) in &headers.set {
-            upstream_request.insert_header(name.clone(), value.clone())?;
+        change_request(route.request_headers(), upstream_request)?;
+        if let Some(backend) = ctx.backend.and_then(|place| route.backend(place)) {
+            change_request(&backend.request_headers, upstream_request)?;
         }
-        for (name, value) in &headers.add {
-            upstream_request.append_header(name.clone(), value.clone())?;
-        }
-        for name in &headers.remove {
-            upstream_request.remove_header(name);
-        }
-        Ok(())
+        rewrite(route, ctx.backend, ctx.matcher, session.req_header(), upstream_request)
     }
 
     async fn fail_to_proxy(&self, session: &mut Session, error: &Error, _ctx: &mut Ctx) -> FailToProxy {

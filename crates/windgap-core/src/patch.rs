@@ -230,19 +230,13 @@ fn splice<T: Clone>(items: &[T], remove: &[u32], put: &[(u32, T)]) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::{HeaderModifier, PathMatch, RouteMatch, Timeouts, Tls};
+    use crate::snapshot::{PathMatch, RouteMatch, Tls};
 
     fn route(name: &str, path: &str) -> Arc<Route> {
         Arc::new(Route {
             name: name.to_string(),
-            hostnames: vec![],
-            matches: vec![RouteMatch { path: PathMatch::Prefix(path.to_string()), method: None, headers: vec![] }],
-            request_headers: HeaderModifier::default(),
-            response_headers: HeaderModifier::default(),
-            redirect: None,
-            backends: vec![],
-            timeouts: Timeouts::default(),
-            retry: None,
+            matches: vec![RouteMatch { path: PathMatch::Prefix(path.to_string()), ..RouteMatch::default() }],
+            ..Route::default()
         })
     }
 

@@ -4,15 +4,17 @@
 //! produces a [`Snapshot`], the proxy compiles it into a [`RoutingTable`] and
 //! asks the table what to do with each request.
 
+mod cors;
 mod host;
 mod patch;
 mod snapshot;
 mod table;
 
+pub use cors::{Cors, CorsPolicy};
 pub use host::{HostPattern, normalize_host};
 pub use patch::{Patch, PatchError, RoutesPatch};
 pub use snapshot::{
-    Backend, HeaderMatch, HeaderModifier, Listener, PathMatch, Redirect, Retry, Route, RouteMatch, Snapshot, Timeouts,
-    Tls, path_regex,
+    Backend, BackendProtocol, HeaderMatch, HeaderModifier, Listener, Mirror, PathMatch, PathModifier, QueryMatch,
+    Redirect, Retry, Rewrite, Route, RouteMatch, Snapshot, Timeouts, Tls, path_regex,
 };
-pub use table::{CompiledRoute, Pick, RequestView, RoutingTable};
+pub use table::{CompiledRoute, Found, Pick, RequestView, RoutingTable};
