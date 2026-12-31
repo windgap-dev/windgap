@@ -46,6 +46,7 @@ tools() {
   printf '%s\n' \
     "K3D .github/workflows/ci.yml - $github/k3d-io/k3d/releases/download/VERSION/k3d-linux-amd64" \
     "TASK .github/workflows/ci.yml - $github/go-task/task/releases/download/VERSION/task_linux_amd64.tar.gz" \
+    "CARGO_LLVM_COV .github/workflows/coverage.yml - $github/taiki-e/cargo-llvm-cov/releases/download/VERSION/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz" \
     "TRIVY .github/actions/trivy/action.yml X64 $github/aquasecurity/trivy/releases/download/vVERSION/trivy_VERSION_Linux-64bit.tar.gz" \
     "TRIVY .github/actions/trivy/action.yml ARM64 $github/aquasecurity/trivy/releases/download/vVERSION/trivy_VERSION_Linux-ARM64.tar.gz" \
     "CARGO_AUDITABLE deploy/Dockerfile AMD64 $github/rust-secure-code/cargo-auditable/releases/download/VERSION/cargo-auditable-x86_64-unknown-linux-musl.tar.xz" \

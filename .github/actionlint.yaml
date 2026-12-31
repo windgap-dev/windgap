@@ -1,0 +1,6 @@
+# actionlint does not know the `code-quality` permission yet, which the
+# upload of a coverage report needs.
+paths:
+  .github/workflows/coverage.yml:
+    ignore:
+      - 'unknown permission scope "code-quality"'

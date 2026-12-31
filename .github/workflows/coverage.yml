@@ -1,0 +1,56 @@
+name: Coverage
+
+# The line coverage of the tests, for the Code quality pages of GitHub. On a
+# pull request a comment compares it with `main`.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the push before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  coverage:
+    # A pull request from a fork has no right to upload a report.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      code-quality: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit the report is uploaded for, not its merge with `main`:
+          # the lines of the report have to be the lines of that commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      # rustup reads rust-toolchain.toml and installs the pinned toolchain.
+      - run: rustup show
+      - run: rustup component add llvm-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install cargo-llvm-cov
+        env:
+          # renovate: datasource=github-releases depName=cargo-llvm-cov packageName=taiki-e/cargo-llvm-cov
+          CARGO_LLVM_COV_VERSION: v0.9.4
+          CARGO_LLVM_COV_SHA256: bbb821cd0a04d712d80a667724b86139373fdf534e51cdbf158ece6d90613267
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo cargo-llvm-cov.tar.gz "https://github.com/taiki-e/cargo-llvm-cov/releases/download/${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' "${CARGO_LLVM_COV_SHA256}" cargo-llvm-cov.tar.gz | sha256sum --check
+          tar -xzf cargo-llvm-cov.tar.gz cargo-llvm-cov
+          sudo install cargo-llvm-cov /usr/local/bin/
+      # The tests of the crates that are shipped, built to count the lines
+      # they run. The benchmark tool needs a cluster for most of what it does.
+      - run: cargo llvm-cov --workspace --exclude windgap-bench --locked --cobertura --output-path coverage.xml
+      - uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4
+        with:
+          file: coverage.xml
+          language: Rust
+          label: code-coverage/cargo-llvm-cov
