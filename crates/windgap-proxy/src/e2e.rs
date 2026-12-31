@@ -697,7 +697,18 @@ async fn a_browser_is_told_which_origins_may_read_an_answer() {
         expose_headers: names(&["x-from"]),
         max_age: 600,
     });
-    let proxy = Proxy::start(http(vec![open]), limits()).await;
+    // The same policy on a rule that answers with a redirect.
+    let mut moved = route("/moved", &[]);
+    moved.backends.clear();
+    moved.cors = open.cors.clone();
+    moved.redirect = Some(Redirect {
+        scheme: None,
+        hostname: Some("new.shop.test".into()),
+        port: None,
+        path: None,
+        status: StatusCode::FOUND,
+    });
+    let proxy = Proxy::start(http(vec![open, moved]), limits()).await;
     let preflight = |origin: &str| {
         let asks = "access-control-request-method: PUT\r\naccess-control-request-headers: x-ask\r\n";
         request("OPTIONS", "/cart", &format!("origin: {origin}\r\n{asks}connection: close\r\n"), b"")
@@ -735,6 +746,16 @@ async fn a_browser_is_told_which_origins_may_read_an_answer() {
     let plain = exchange(proxy.http(), &request("OPTIONS", "/cart", "connection: close\r\n", b"")).await;
     assert_eq!(plain.status, 200);
     assert_eq!(backend.hits().len(), 3);
+
+    // A page of an allowed origin may follow the rule's redirect.
+    let from = |origin: &str| request("GET", "/moved", &format!("origin: {origin}\r\nconnection: close\r\n"), b"");
+    let allowed = exchange(proxy.http(), &from("https://www.shop.test")).await;
+    assert_eq!((allowed.status, allowed.header("location")), (302, Some("http://new.shop.test/moved")));
+    assert_eq!(allowed.header("access-control-allow-origin"), Some("https://www.shop.test"));
+    assert_eq!(allowed.header("vary"), Some("origin"));
+    let refused = exchange(proxy.http(), &from("https://evil.test")).await;
+    assert_eq!((refused.status, refused.header("access-control-allow-origin")), (302, None));
+    assert_eq!(refused.header("vary"), Some("origin"));
 }
 
 /// Waits until a backend has had `count` requests.

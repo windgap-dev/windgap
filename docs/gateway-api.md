@@ -172,13 +172,13 @@ spec:
 
 Things to know:
 
-- **A preflight does not reach the backend.** An `OPTIONS` request with `Origin` and `Access-Control-Request-Method` gets `204` from the proxy. Every other request goes to the backend.
+- **A preflight does not reach the backend.** An `OPTIONS` request with `Origin` and `Access-Control-Request-Method` gets `204` from the proxy. Every other request is served as the rule says: by a backend, or with a redirect.
 - **An origin that is not allowed gets no CORS headers**, on a preflight and on an answer. The request itself is still served: it is the browser that keeps the page from reading the answer.
 - **`Access-Control-Allow-Origin` is the origin of the request**, never `*`, also where `allowOrigins` is `*`. Answers of the rule get `Vary: Origin`, so that a cache keeps them apart.
 - **`*.` in an origin stands for one or more names**: `https://*.example.org` allows `https://a.example.org` and `https://a.b.example.org`, and not `https://example.org`. The scheme and the port have to be the same. An origin without a port has the port of its scheme.
 - **`*` in `allowMethods` or `allowHeaders` allows what the preflight asks for.** `*` in `exposeHeaders` is sent as it is, or as the names of the answer's headers when `allowCredentials` is set, because a browser takes no `*` then.
 - **The route's CORS headers stand in place of a backend's own.** A CORS header that a backend sets is removed, also for an origin that is not allowed.
-- **An answer that the proxy makes itself has no CORS headers**: a `503` without a backend pod or a `504` after a timeout, for example. A page of another origin sees a failed request and not the status.
+- **An answer that the proxy makes itself has no CORS headers**: a `503` without a backend pod or a `504` after a timeout, for example. A page of another origin sees a failed request and not the status. A redirect of the rule is the exception: it has the CORS headers, so that a page of an allowed origin can follow it.
 
 ## Mirrors
 

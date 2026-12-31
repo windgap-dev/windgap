@@ -15,8 +15,8 @@ use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorSource, ErrorType, Result};
 use windgap_core::{
-    BackendProtocol, CORS_HEADERS, CompiledRoute, HeaderModifier, PathMatch, PathModifier, Pick, Redirect, RequestView,
-    RoutingTable,
+    BackendProtocol, CORS_HEADERS, CompiledRoute, CorsPolicy, HeaderModifier, PathMatch, PathModifier, Pick, Redirect,
+    RequestView, RoutingTable,
 };
 
 use crate::access::{AccessLog, Entry};
@@ -322,6 +322,23 @@ fn rewrite(
     Ok(())
 }
 
+/// Makes an answer say what the route's CORS policy says to the origin of
+/// its request, if that origin is allowed. The policy stands in place of
+/// CORS headers the answer has.
+fn answer_cors(cors: &CorsPolicy, origin: Option<&HeaderValue>, response: &mut ResponseHeader) -> Result<()> {
+    for name in CORS_HEADERS {
+        response.remove_header(&name);
+    }
+    if let Some(origin) = origin {
+        for (name, value) in cors.answer(origin, response.headers.keys()) {
+            response.insert_header(name, value)?;
+        }
+    }
+    // The answer is another one for another origin: a cache has to know.
+    response.append_header(VARY, "origin")?;
+    Ok(())
+}
+
 fn change_request(changes: &HeaderModifier, request: &mut RequestHeader) -> Result<()> {
     for (name, value) in &changes.set {
         request.insert_header(name.clone(), value.clone())?;
@@ -408,6 +425,10 @@ impl ProxyHttp for Gateway {
                 let mut response = ResponseHeader::build(status, Some(2))?;
                 response.insert_header(LOCATION, location)?;
                 response.insert_header(CONTENT_LENGTH, 0)?;
+                // A browser checks a redirect like any answer before it follows it.
+                if let Some(cors) = ctx.route.as_ref().and_then(|route| route.cors()) {
+                    answer_cors(cors, ctx.origin.as_ref(), &mut response)?;
+                }
                 session.write_response_header(Box::new(response), true).await?;
                 Ok(true)
             }
@@ -545,17 +566,7 @@ impl ProxyHttp for Gateway {
             change_response(&backend.response_headers, upstream_response)?;
         }
         if let Some(cors) = route.cors() {
-            // The route's policy stands in place of the backend's own.
-            for name in CORS_HEADERS {
-                upstream_response.remove_header(&name);
-            }
-            if let Some(origin) = &ctx.origin {
-                for (name, value) in cors.answer(origin, upstream_response.headers.keys()) {
-                    upstream_response.insert_header(name, value)?;
-                }
-            }
-            // The answer is another one for another origin: a cache has to know.
-            upstream_response.append_header(VARY, "origin")?;
+            answer_cors(cors, ctx.origin.as_ref(), upstream_response)?;
         }
         Ok(())
     }
