@@ -196,13 +196,25 @@ impl Sender {
 pub fn supported_features(listener_sets: bool) -> Vec<&'static str> {
     let mut features = vec![
         "Gateway",
+        "GatewayAddressEmpty",
         "GatewayInfrastructure",
+        "GatewayPort8080",
         "HTTPRoute",
+        "HTTPRoute303RedirectStatusCode",
+        "HTTPRoute307RedirectStatusCode",
+        "HTTPRoute308RedirectStatusCode",
+        "HTTPRouteBackendProtocolWebSocket",
         "HTTPRouteBackendTimeout",
+        "HTTPRouteDestinationPortMatching",
+        "HTTPRouteMethodMatching",
+        "HTTPRouteNamedRouteRule",
+        "HTTPRouteParentRefPort",
+        "HTTPRoutePortRedirect",
         "HTTPRouteRequestTimeout",
         "HTTPRouteResponseHeaderModification",
         "HTTPRouteRetryCodes",
         "HTTPRouteRetryConnectionError",
+        "HTTPRouteSchemeRedirect",
         "ReferenceGrant",
     ];
     if listener_sets {
@@ -683,15 +695,29 @@ mod tests {
             let features = supported_features(listener_sets);
             assert!(features.windows(2).all(|pair| pair[0] < pair[1]), "{features:?}");
             for claimed in [
+                "GatewayAddressEmpty",
+                "GatewayPort8080",
+                "HTTPRoute303RedirectStatusCode",
+                "HTTPRoute307RedirectStatusCode",
+                "HTTPRoute308RedirectStatusCode",
+                "HTTPRouteBackendProtocolWebSocket",
                 "HTTPRouteBackendTimeout",
+                "HTTPRouteDestinationPortMatching",
+                "HTTPRouteMethodMatching",
+                "HTTPRouteNamedRouteRule",
+                "HTTPRouteParentRefPort",
+                "HTTPRoutePortRedirect",
                 "HTTPRouteRequestTimeout",
                 "HTTPRouteResponseHeaderModification",
                 "HTTPRouteRetryCodes",
                 "HTTPRouteRetryConnectionError",
+                "HTTPRouteSchemeRedirect",
             ] {
                 assert!(features.contains(&claimed), "{claimed}");
             }
             assert_eq!(features.contains(&"ListenerSet"), listener_sets);
+            // The most a GatewayClass status holds.
+            assert!(features.len() <= 64, "{}", features.len());
         }
     }
 
