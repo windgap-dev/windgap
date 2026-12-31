@@ -200,6 +200,38 @@ spec:
                 description: Proxy image.
                 nullable: true
                 type: string
+              limits:
+                description: What a proxy refuses. 0 means no limit, and is the default of each.
+                nullable: true
+                properties:
+                  maxConnections:
+                    description: |-
+                      Most client connections one proxy holds at a time. Another one is
+                      closed at once, without an answer. Every replica counts its own.
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxRequestBodyBytes:
+                    description: |-
+                      Largest body of a request, in bytes. A request with a larger one
+                      gets 413. The data of a WebSocket is not counted.
+                    format: uint64
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxRequestHeaderBytes:
+                    description: |-
+                      Largest head of a request, in bytes: the request line and the
+                      headers. A request with a larger one gets 431. HTTP/2 adds 32 bytes
+                      for each header when it counts. With 0, an HTTP/1 request may have a
+                      head of 1 MiB and an HTTP/2 request one of 64 KiB. Up to 1048576.
+                    format: uint32
+                    maximum: 1048576.0
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                type: object
               overlays:
                 description: |-
                   Changes to the generated resources, for what the fields above do not

@@ -7,6 +7,7 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use http::header::{CONTENT_LENGTH, HOST, LOCATION};
 use pingora::http::{RequestHeader, ResponseHeader};
+use pingora::protocols::http::ServerSession;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorSource, ErrorType, Result};
@@ -31,6 +32,7 @@ pub struct Gateway {
     listeners: HashMap<u16, Listener>,
     lifecycle: Arc<Lifecycle>,
     timeouts: Timeouts,
+    limits: Limits,
     access: Arc<AccessLog>,
 }
 
@@ -44,6 +46,17 @@ pub struct Timeouts {
     pub backend_connect: Option<Duration>,
     /// For a backend to send or take more bytes.
     pub backend: Option<Duration>,
+}
+
+/// What the proxy refuses. `None` is no limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    /// Bytes of a request's body.
+    pub request_body: Option<u64>,
+    /// Bytes of a request's head: the request line and the headers.
+    pub request_header: Option<u32>,
+    /// Client connections the proxy holds at a time.
+    pub connections: Option<usize>,
 }
 
 pub struct Ctx {
@@ -60,6 +73,8 @@ pub struct Ctx {
     tried: Vec<SocketAddr>,
     /// Set when a backend's answer was dropped to try again.
     answer_dropped: bool,
+    /// Bytes the request's body may still have.
+    body_left: Option<u64>,
     /// Keeps the shutdown waiting for this request.
     _in_flight: InFlight,
 }
@@ -77,9 +92,14 @@ impl Gateway {
         listeners: HashMap<u16, Listener>,
         lifecycle: Arc<Lifecycle>,
         timeouts: Timeouts,
+        limits: Limits,
         access: Arc<AccessLog>,
     ) -> Self {
-        Self { table, listeners, lifecycle, timeouts, access }
+        Self { table, listeners, lifecycle, timeouts, limits, access }
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// Seconds a client connection may stay open with no request on it.
@@ -90,6 +110,19 @@ impl Gateway {
     fn listener(&self, session: &Session) -> Option<Listener> {
         let bind_port = session.server_addr()?.as_inet()?.port();
         self.listeners.get(&bind_port).copied()
+    }
+
+    /// The status for a request whose head shows that it is over a limit.
+    fn over_limit(&self, session: &Session) -> Option<u16> {
+        // An HTTP/2 connection refuses a larger head by itself.
+        if let (Some(most), ServerSession::H1(http1)) = (self.limits.request_header, session.as_downstream())
+            && http1.get_headers_raw_bytes().len() > most as usize
+        {
+            return Some(431);
+        }
+        let most = self.limits.request_body?;
+        let length: u64 = session.req_header().headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()?;
+        (length > most).then_some(413)
     }
 
     fn route(&self, session: &Session, ctx: &mut Ctx) -> Outcome {
@@ -175,6 +208,7 @@ impl ProxyHttp for Gateway {
             tries: 0,
             tried: Vec::new(),
             answer_dropped: false,
+            body_left: None,
             _in_flight: self.lifecycle.track(),
         }
     }
@@ -190,6 +224,14 @@ impl ProxyHttp for Gateway {
             // A client that asked to close keeps that.
             session.set_keepalive(Some(self.timeouts.idle_seconds));
         }
+        if let Some(status) = self.over_limit(session) {
+            // What the client still sends is not read.
+            session.set_keepalive(None);
+            session.respond_error(status).await?;
+            return Ok(true);
+        }
+        // The data of a WebSocket is no request body.
+        ctx.body_left = self.limits.request_body.filter(|_| !session.is_upgrade_req());
         match self.route(session, ctx) {
             Outcome::Forward(addr) => {
                 ctx.upstream = Some(addr);
@@ -207,6 +249,20 @@ impl ProxyHttp for Gateway {
                 Ok(true)
             }
         }
+    }
+
+    /// Counts a body whose length the head did not give.
+    async fn request_body_filter(
+        &self,
+        _session: &mut Session,
+        body: &mut Option<bytes::Bytes>,
+        _end_of_stream: bool,
+        ctx: &mut Ctx,
+    ) -> Result<()> {
+        let Some(left) = &mut ctx.body_left else { return Ok(()) };
+        let part = body.as_ref().map_or(0, |part| part.len() as u64);
+        *left = left.checked_sub(part).ok_or_else(|| status(413, "the request body is over the Gateway's limit"))?;
+        Ok(())
     }
 
     /// Runs once for every try at a backend.

@@ -25,6 +25,9 @@ const DEFAULT_CPU_TARGET: u32 = 80;
 const DEFAULT_READ_BUFFER: u32 = 16 * 1024;
 /// The read buffers a proxy takes, in bytes.
 const READ_BUFFERS: std::ops::RangeInclusive<u32> = 4096..=1_048_576;
+/// The largest limit for the head of a request, in bytes. A proxy reads no
+/// more of an HTTP/1 request before it has the whole head.
+const MOST_HEADER_BYTES: u32 = 1_048_576;
 
 #[derive(CustomResource, Serialize, Deserialize, Clone, Debug, Default, PartialEq, JsonSchema)]
 #[kube(group = "gateway.windgap.dev", version = "v1alpha1", kind = "WindgapParameters", namespaced)]
@@ -74,6 +77,10 @@ pub struct WindgapParametersSpec {
     /// The connections of clients to a proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<Connection>,
+
+    /// What a proxy refuses. 0 means no limit, and is the default of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
 
     /// Changes to the generated resources, for what the fields above do not
     /// cover. Not a stable API: an overlay depends on how the controller
@@ -194,6 +201,28 @@ pub struct Connection {
     pub read_buffer_bytes: Option<u32>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    /// Largest body of a request, in bytes. A request with a larger one
+    /// gets 413. The data of a WebSocket is not counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_body_bytes: Option<u64>,
+
+    /// Largest head of a request, in bytes: the request line and the
+    /// headers. A request with a larger one gets 431. HTTP/2 adds 32 bytes
+    /// for each header when it counts. With 0, an HTTP/1 request may have a
+    /// head of 1 MiB and an HTTP/2 request one of 64 KiB. Up to 1048576.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 1048576))]
+    pub max_request_header_bytes: Option<u32>,
+
+    /// Most client connections one proxy holds at a time. Another one is
+    /// closed at once, without an answer. Every replica counts its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<u32>,
+}
+
 /// What a proxy does on SIGTERM.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -280,7 +309,16 @@ pub struct Settings {
     pub timeouts: ProxyTimeouts,
     pub access_log: bool,
     pub read_buffer_bytes: u32,
+    pub limits: ProxyLimits,
     pub overlays: Overlays,
+}
+
+/// What a proxy refuses. 0 means no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ProxyLimits {
+    pub request_body_bytes: u64,
+    pub request_header_bytes: u32,
+    pub connections: u32,
 }
 
 /// The timeouts a proxy runs with, in seconds. 0 means no limit.
@@ -423,6 +461,13 @@ pub fn resolve(layers: &[&WindgapParametersSpec]) -> Result<Settings, String> {
         let (least, most) = (READ_BUFFERS.start(), READ_BUFFERS.end());
         return Err(format!("connection.readBufferBytes ({read_buffer_bytes}) must be from {least} to {most}"));
     }
+    let limits = spec.limits.unwrap_or_default();
+    let request_header_bytes = limits.max_request_header_bytes.unwrap_or(0);
+    if request_header_bytes > MOST_HEADER_BYTES {
+        return Err(format!(
+            "limits.maxRequestHeaderBytes ({request_header_bytes}) must be at most {MOST_HEADER_BYTES}"
+        ));
+    }
     Ok(Settings {
         image: spec.image.unwrap_or_default(),
         scaling,
@@ -439,6 +484,11 @@ pub fn resolve(layers: &[&WindgapParametersSpec]) -> Result<Settings, String> {
         },
         access_log: spec.access_log.and_then(|log| log.enabled).unwrap_or(true),
         read_buffer_bytes,
+        limits: ProxyLimits {
+            request_body_bytes: limits.max_request_body_bytes.unwrap_or(0),
+            request_header_bytes,
+            connections: limits.max_connections.unwrap_or(0),
+        },
         overlays,
     })
 }
@@ -562,6 +612,31 @@ mod tests {
             let error = resolve(&[&size(bad)]).unwrap_err();
             assert!(error.contains("connection.readBufferBytes"), "{error}");
         }
+    }
+
+    #[test]
+    fn nothing_is_refused_until_a_layer_sets_a_limit() {
+        let limits = |layers: &[Value]| {
+            let layers: Vec<_> = layers.iter().cloned().map(spec).collect();
+            resolve(&layers.iter().collect::<Vec<_>>()).map(|settings| settings.limits)
+        };
+        assert_eq!(limits(&[json!({"replicas": 2})]), Ok(ProxyLimits::default()));
+        let class = json!({"limits": {"maxRequestBodyBytes": 1_048_576, "maxConnections": 10000}});
+        let gateway = json!({"limits": {"maxRequestBodyBytes": 0, "maxRequestHeaderBytes": 16384}});
+        assert_eq!(
+            limits(std::slice::from_ref(&class)),
+            Ok(ProxyLimits { request_body_bytes: 1_048_576, request_header_bytes: 0, connections: 10000 })
+        );
+        // A Gateway takes a limit of its class away with 0 and keeps the others.
+        assert_eq!(
+            limits(&[class, gateway]),
+            Ok(ProxyLimits { request_body_bytes: 0, request_header_bytes: 16384, connections: 10000 })
+        );
+        // More than a browser sends in one request, and more than 4 GiB.
+        let large = json!({"limits": {"maxRequestBodyBytes": 10_737_418_240_u64, "maxRequestHeaderBytes": 1_048_576}});
+        assert_eq!(limits(&[large]).unwrap().request_body_bytes, 10_737_418_240);
+        let error = limits(&[json!({"limits": {"maxRequestHeaderBytes": 1_048_577}})]).unwrap_err();
+        assert!(error.contains("limits.maxRequestHeaderBytes"), "{error}");
     }
 
     #[test]

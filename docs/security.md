@@ -65,4 +65,4 @@ Controller and proxies run as a non-root user with a read-only root filesystem, 
 - **A token that was valid is trusted for up to 60 seconds** before the controller asks the API server again, and an open stream lasts until its maximum age.
 - **The proxy shows no client certificate.** Its identity is the token alone.
 - **Proxies are not limited in what they can connect to.** They need to reach any backend pod.
-- **Request size, header size and connection counts have no settings yet.** Pingora's defaults apply.
+- **Request bodies and client connections are not limited until you set a limit.** See [Limits](configuration.md#limits) for the three settings and for what Pingora limits by itself.

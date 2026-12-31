@@ -7,6 +7,7 @@
 mod access;
 mod admin;
 mod config;
+mod connections;
 mod drain;
 #[cfg(test)]
 mod e2e;
@@ -28,6 +29,7 @@ use pingora::apps::HttpServerOptions;
 use pingora::apps::http_app::HttpServer;
 use pingora::listeners::tls::TlsSettings;
 use pingora::listeners::{L4BufferSettings, ListenerConfig, TcpSocketOptions};
+use pingora::protocols::http::v2::server::default_h2_options;
 use pingora::proxy::HttpProxy;
 use pingora::server::configuration::ServerConf;
 use pingora::server::{RunArgs, Server};
@@ -130,6 +132,22 @@ struct Args {
     /// Each client connection holds a buffer of this size.
     #[arg(long, env = "WINDGAP_READ_BUFFER_BYTES", default_value_t = READ_BUFFER, value_parser = parse_read_buffer)]
     read_buffer_bytes: usize,
+
+    /// Largest body of a request, in bytes. A larger one gets 413. 0 for no
+    /// limit, here and in the two below.
+    #[arg(long, env = "WINDGAP_MAX_REQUEST_BODY_BYTES", default_value_t = 0)]
+    max_request_body_bytes: u64,
+
+    /// Largest head of a request, in bytes: the request line and the
+    /// headers. A larger one gets 431. With 0, Pingora's limits hold: 1 MiB
+    /// for HTTP/1 and 64 KiB for HTTP/2.
+    #[arg(long, env = "WINDGAP_MAX_REQUEST_HEADER_BYTES", default_value_t = 0)]
+    max_request_header_bytes: u32,
+
+    /// Most client connections the proxy holds at a time. Another one is
+    /// closed at once.
+    #[arg(long, env = "WINDGAP_MAX_CONNECTIONS", default_value_t = 0)]
+    max_connections: usize,
 }
 
 fn parse_listener(s: &str) -> anyhow::Result<(u16, u16)> {
@@ -208,8 +226,13 @@ fn main() -> anyhow::Result<()> {
         backend_connect: limit(args.backend_connect_timeout_seconds),
         backend: limit(args.backend_timeout_seconds),
     };
+    let limits = gateway::Limits {
+        request_body: Some(args.max_request_body_bytes).filter(|&bytes| bytes > 0),
+        request_header: Some(args.max_request_header_bytes).filter(|&bytes| bytes > 0),
+        connections: Some(args.max_connections).filter(|&connections| connections > 0),
+    };
     let access = Arc::new(access::AccessLog::stdout(args.access_log));
-    let app = gateway::Gateway::new(table, listeners.clone(), lifecycle.clone(), timeouts, access.clone());
+    let app = gateway::Gateway::new(table, listeners.clone(), lifecycle.clone(), timeouts, limits, access.clone());
     let services =
         proxy_services(&server.configuration, &app, args.bind, &listeners, &certs, &shares, args.read_buffer_bytes)?;
     for service in services {
@@ -245,7 +268,23 @@ fn server_conf(threads: usize, drain_timeout_seconds: u64) -> ServerConf {
     }
 }
 
-type Proxy = runtimes::OwnSockets<Service<HttpProxy<gateway::Gateway>>>;
+type App = connections::Capped<HttpProxy<gateway::Gateway>>;
+type Proxy = runtimes::OwnSockets<Service<App>>;
+
+/// How a service binds the Gateway's ports.
+struct Binding {
+    host: IpAddr,
+    socket: TcpSocketOptions,
+    read_buffer: usize,
+}
+
+impl Binding {
+    fn listener(&self, port: u16) -> ListenerConfig {
+        let addr = SocketAddr::new(self.host, port).to_string();
+        let buffer = L4BufferSettings::default().read(self.read_buffer);
+        ListenerConfig::tcp(&addr).tcp_socket_options(self.socket.clone()).l4_buffer(buffer)
+    }
+}
 
 /// The services that answer on the Gateway's ports, bound on `host`: one
 /// for each runtime, with the threads that `shares` gives it.
@@ -261,8 +300,11 @@ fn proxy_services(
     // Several sockets on a port: the kernel spreads new connections over them.
     let mut socket = TcpSocketOptions::default();
     socket.so_reuseport = (shares.len() > 1).then_some(true);
+    let binding = Binding { host, socket, read_buffer };
+    // One count for all the runtimes.
+    let connections = connections::Connections::new(app.limits().connections);
     let service = |&threads: &usize| {
-        let mut service = proxy_service(conf, app.clone(), host, listeners, certs, &socket, read_buffer)?;
+        let mut service = proxy_service(conf, app.clone(), listeners, certs, &binding, &connections)?;
         service.threads = Some(threads);
         Ok(runtimes::OwnSockets(service))
     };
@@ -273,34 +315,41 @@ fn proxy_services(
 fn proxy_service(
     conf: &Arc<ServerConf>,
     app: gateway::Gateway,
-    host: IpAddr,
     listeners: &HashMap<u16, gateway::Listener>,
     certs: &Arc<ArcSwap<tls::CertStore>>,
-    socket: &TcpSocketOptions,
-    read_buffer: usize,
-) -> anyhow::Result<Service<HttpProxy<gateway::Gateway>>> {
+    binding: &Binding,
+    connections: &Arc<connections::Connections>,
+) -> anyhow::Result<Service<App>> {
     let idle_seconds = app.idle_seconds();
-    let mut proxy = pingora::proxy::http_proxy_service(conf, app);
-    if let Some(logic) = proxy.app_logic_mut() {
-        // HTTP/1 connections get the same limit per request, in the gateway.
-        let mut options = HttpServerOptions::default();
-        options.h2_idle_timeout = (idle_seconds > 0).then(|| Duration::from_secs(idle_seconds));
-        logic.server_options = Some(options);
+    let header_limit = app.limits().request_header;
+    let mut proxy = HttpProxy::new(app, conf.clone());
+    proxy.handle_init_modules();
+    // HTTP/1 connections get the same limit per request, in the gateway.
+    let mut options = HttpServerOptions::default();
+    options.h2_idle_timeout = (idle_seconds > 0).then(|| Duration::from_secs(idle_seconds));
+    proxy.server_options = Some(options);
+    if let Some(bytes) = header_limit {
+        // An HTTP/1 request is checked in the gateway.
+        let mut http2 = default_h2_options();
+        http2.max_header_list_size(bytes);
+        proxy.h2_options = Some(http2);
     }
+    let app = connections::Capped::new(proxy, connections.clone());
+    let mut service = Service::new("Pingora HTTP Proxy Service".to_string(), app);
+    service.set_connection_filter(connections.clone());
     for (bind_port, listener) in listeners {
-        let addr = SocketAddr::new(host, *bind_port).to_string();
         if listener.tls {
             // No certificate files: the resolver serves what the controller sent.
             let mut settings = TlsSettings::intermediate("", "")
                 .map_err(|error| anyhow::anyhow!("TLS settings for port {bind_port}: {error}"))?;
             settings.set_cert_resolver(Arc::new(tls::Resolver::new(listener.gateway_port, certs.clone())));
             settings.enable_h2();
-            proxy.add_listener(listener_config(&addr, socket, read_buffer).tls(settings));
+            service.add_listener(binding.listener(*bind_port).tls(settings));
         } else {
-            proxy.add_listener(listener_config(&addr, socket, read_buffer));
+            service.add_listener(binding.listener(*bind_port));
         }
     }
-    Ok(proxy)
+    Ok(service)
 }
 
 /// Bytes read from a client connection in one go when no other number is
@@ -309,11 +358,6 @@ fn proxy_service(
 const READ_BUFFER: usize = 16 * 1024;
 /// The read buffers the proxy takes.
 const READ_BUFFERS: std::ops::RangeInclusive<usize> = 4096..=1_048_576;
-
-fn listener_config(addr: &str, socket: &TcpSocketOptions, read_buffer: usize) -> ListenerConfig {
-    let buffer = L4BufferSettings::default().read(read_buffer);
-    ListenerConfig::tcp(addr).tcp_socket_options(socket.clone()).l4_buffer(buffer)
-}
 
 /// `WINDGAP_LOG` takes a tracing filter such as `debug` or `windgap_proxy=debug,info`.
 fn log_filter() -> tracing_subscriber::EnvFilter {
@@ -334,6 +378,7 @@ mod tests {
             listeners.clone(),
             Arc::default(),
             gateway::Timeouts { idle_seconds: 90, client: limit, backend_connect: limit, backend: limit },
+            gateway::Limits::default(),
             Arc::new(access::AccessLog::stdout(false)),
         );
         let host = IpAddr::from([127, 0, 0, 1]);

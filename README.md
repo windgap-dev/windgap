@@ -18,7 +18,7 @@ Windgap turns the Gateway API resources of a cluster into running proxies. A con
 - **Highly available by default.** Two controllers, two proxies for each Gateway, a PodDisruptionBudget and a graceful shutdown. Proxies keep serving when no controller runs.
 - **One set of proxies for each Gateway.** A Gateway's proxies have their own Deployment, Service and identity, and receive only that Gateway's routes and certificates, over an encrypted stream.
 - **Secure defaults.** Non-root pods with a read-only filesystem, a NetworkPolicy around the config stream, and release images that are signed and carry an SBOM.
-- **Configured the Kubernetes way.** A `WindgapParameters` resource sets replicas or autoscaling, resources, timeouts and Service settings for one Gateway or for all of them, with overlays for everything else.
+- **Configured the Kubernetes way.** A `WindgapParameters` resource sets replicas or autoscaling, resources, timeouts, limits and Service settings for one Gateway or for all of them, with overlays for everything else.
 
 ## Performance
 
@@ -70,7 +70,7 @@ To install a release in your own cluster with Helm, see [Install](docs/install.m
 |---|---|
 | [Install](docs/install.md) | The local cluster, the Helm charts, the images, a first Gateway |
 | [Gateway API support](docs/gateway-api.md) | What is supported, conformance, ListenerSets, route timeouts and retries, the roadmap |
-| [Configuration](docs/configuration.md) | Helm values, `WindgapParameters`, autoscaling, timeouts, the access log, overlays |
+| [Configuration](docs/configuration.md) | Helm values, `WindgapParameters`, autoscaling, timeouts, limits, the access log, overlays |
 | [Architecture](docs/architecture.md) | How the controller and the proxies work, high availability, shutdown |
 | [Security](docs/security.md) | The config stream, proxy identity, the controller's rights, images |
 | [Benchmark](bench/RESULTS.md) | Results against six other gateways, and [how to run it](bench/README.md) |

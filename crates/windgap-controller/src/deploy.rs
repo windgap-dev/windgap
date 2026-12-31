@@ -360,6 +360,9 @@ fn deployment(
         seconds("WINDGAP_BACKEND_TIMEOUT_SECONDS", settings.timeouts.backend),
         json!({"name": "WINDGAP_ACCESS_LOG", "value": settings.access_log.to_string()}),
         json!({"name": "WINDGAP_READ_BUFFER_BYTES", "value": settings.read_buffer_bytes.to_string()}),
+        json!({"name": "WINDGAP_MAX_REQUEST_BODY_BYTES", "value": settings.limits.request_body_bytes.to_string()}),
+        json!({"name": "WINDGAP_MAX_REQUEST_HEADER_BYTES", "value": settings.limits.request_header_bytes.to_string()}),
+        json!({"name": "WINDGAP_MAX_CONNECTIONS", "value": settings.limits.connections.to_string()}),
     ];
     let (mut volumes, mut mounts) = (Value::Null, Value::Null);
     if let Some(ca) = &controller.ca {
@@ -578,6 +581,16 @@ mod tests {
         let large = self::settings(json!({"image": "proxy:1", "connection": {"readBufferBytes": 65536}}));
         let large = self::deployment(&PLAIN, &plan(), &large, "windgap-edge", "default", &ports, Some(3));
         assert_eq!(env(&large, "WINDGAP_READ_BUFFER_BYTES"), Some(json!("65536")));
+        let limits = ["WINDGAP_MAX_REQUEST_BODY_BYTES", "WINDGAP_MAX_REQUEST_HEADER_BYTES", "WINDGAP_MAX_CONNECTIONS"];
+        for name in limits {
+            assert_eq!(env(&deployment, name), Some(json!("0")), "{name}");
+        }
+        let limited =
+            json!({"maxRequestBodyBytes": 8_589_934_592_u64, "maxRequestHeaderBytes": 16384, "maxConnections": 20000});
+        let limited = self::settings(json!({"image": "proxy:1", "limits": limited}));
+        let limited = self::deployment(&PLAIN, &plan(), &limited, "windgap-edge", "default", &ports, Some(3));
+        let set: Vec<_> = limits.iter().map(|name| env(&limited, name).unwrap()).collect();
+        assert_eq!(set, [json!("8589934592"), json!("16384"), json!("20000")]);
 
         let service = service(&plan(), &settings, "windgap-edge", "default", &ports);
         assert_eq!(service["spec"]["type"], "NodePort");
