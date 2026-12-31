@@ -45,6 +45,12 @@ impl Mirrored {
         self.body.push(part.clone());
         self.size <= BODY_MOST
     }
+
+    /// Forgets the body taken so far.
+    pub fn restart(&mut self) {
+        self.body.clear();
+        self.size = 0;
+    }
 }
 
 /// The waits of a copy: the Gateway's for its backends.
@@ -140,6 +146,19 @@ impl Mirrors {
 fn for_mirror(mut head: RequestHeader, protocol: BackendProtocol, size: usize) -> Result<RequestHeader> {
     let invalid = |what| Error::explain(ErrorType::InvalidHTTPHeader, what);
     let had_length = head.headers.contains_key(CONTENT_LENGTH);
+    // What `Connection` names is for the client's connection too.
+    let named: Vec<String> = head
+        .headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    for name in named {
+        head.remove_header(name.as_str());
+    }
     for name in [CONNECTION, TRANSFER_ENCODING, UPGRADE, TE, EXPECT, CONTENT_LENGTH] {
         head.remove_header(&name);
     }
@@ -202,6 +221,14 @@ mod tests {
         assert_eq!(get(&copy, "x-kept"), Some("yes"));
         assert_eq!((get(&copy, "transfer-encoding"), get(&copy, "connection")), (None, None));
 
+        // What `Connection` names stays with the client's connection.
+        let named = head("GET", "/", &[("host", "shop.test"), ("connection", "X-Hop, close"), ("x-hop", "private")]);
+        let copy = for_mirror(named, BackendProtocol::Http1, 0).unwrap();
+        assert_eq!(
+            (get(&copy, "x-hop"), get(&copy, "connection"), get(&copy, "host")),
+            (None, None, Some("shop.test"))
+        );
+
         // A request without a body gets no length it did not have.
         let bare = for_mirror(head("GET", "/", &[("host", "shop.test")]), BackendProtocol::Http1, 0).unwrap();
         assert_eq!(get(&bare, "content-length"), None);
@@ -229,5 +256,9 @@ mod tests {
         let mut request = Mirrored::new(head("POST", "/", &[]), vec![]);
         assert!(request.push(&Bytes::from(vec![0; BODY_MOST])));
         assert!(!request.push(&Bytes::from_static(b"x")));
+        // A new try sends the body again from its start.
+        request.restart();
+        assert!(request.push(&Bytes::from(vec![0; BODY_MOST])));
+        assert_eq!((request.body.len(), request.size), (1, BODY_MOST));
     }
 }

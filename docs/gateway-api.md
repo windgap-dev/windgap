@@ -177,7 +177,7 @@ Things to know:
 - **`Access-Control-Allow-Origin` is the origin of the request**, never `*`, also where `allowOrigins` is `*`. Answers of the rule get `Vary: Origin`, so that a cache keeps them apart.
 - **`*.` in an origin stands for one or more names**: `https://*.example.org` allows `https://a.example.org` and `https://a.b.example.org`, and not `https://example.org`. The scheme and the port have to be the same. An origin without a port has the port of its scheme.
 - **`*` in `allowMethods` or `allowHeaders` allows what the preflight asks for.** `*` in `exposeHeaders` is sent as it is, or as the names of the answer's headers when `allowCredentials` is set, because a browser takes no `*` then.
-- **The filter's headers replace the ones a backend sets** for an allowed origin.
+- **The route's CORS headers stand in place of a backend's own.** A CORS header that a backend sets is removed, also for an origin that is not allowed.
 - **An answer that the proxy makes itself has no CORS headers**: a `503` without a backend pod or a `504` after a timeout, for example. A page of another origin sees a failed request and not the status.
 
 ## Mirrors

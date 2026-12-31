@@ -910,12 +910,18 @@ fn translate_route(route: &Arc<HttpRoute>, gateways: &[GatewayPlan], parents: &P
         plans.push(ParentPlan { parent_ref: parent_ref.clone(), accepted, resolved_refs });
     }
 
-    // Every Service a rule names, whether or not the rule could use it.
+    // Every Service a rule names, for its requests or for their copies,
+    // whether or not the rule could use it.
     let mut services = Vec::new();
     if !plans.is_empty() {
-        let backend_refs = route.spec.rules.iter().flatten().flat_map(|rule| rule.backend_refs.iter().flatten());
-        for backend_ref in backend_refs {
-            let used = (backend_ref.namespace.clone().unwrap_or_else(|| namespace.clone()), backend_ref.name.clone());
+        let rules = || route.spec.rules.iter().flatten();
+        let backends = rules().flat_map(|rule| rule.backend_refs.iter().flatten());
+        let backends = backends.map(|to| (to.namespace.as_ref(), &to.name));
+        let mirrors = rules().flat_map(|rule| rule.filters.iter().flatten());
+        let mirrors = mirrors.filter_map(|filter| filter.request_mirror.as_ref());
+        let mirrors = mirrors.map(|mirror| (mirror.backend_ref.namespace.as_ref(), &mirror.backend_ref.name));
+        for (of, name) in backends.chain(mirrors) {
+            let used = (of.cloned().unwrap_or_else(|| namespace.clone()), name.clone());
             if !services.iter().any(|known: &ServiceUse| known.key == used) {
                 services.push(ServiceUse::read(refs, used));
             }
@@ -3134,6 +3140,32 @@ pub mod tests {
         let mut other = of("/x", "/y");
         other.routes.push(route("unattached", json!({"parentRefs": [{"name": "nobody"}]})));
         assert_eq!(version(&other), first);
+    }
+
+    #[test]
+    fn a_route_follows_the_endpoints_of_its_mirror() {
+        let mirror = json!({"type": "RequestMirror", "requestMirror": {"backendRef": {"name": "shadow", "port": 80}}});
+        let rules = json!([{"filters": [mirror], "backendRefs": [{"name": "web", "port": 80}]}]);
+        let mut w = world(vec![route("web", json!({"parentRefs": [{"name": "edge"}], "rules": rules}))]);
+        let mut memo = Memo::default();
+        translate_with(&w, CONTROLLER, &mut memo);
+        assert!(memo.gateways()[0].snapshot.listeners[0].routes[0].mirrors.is_empty());
+
+        // The mirror's Service comes after the route, then its pods change.
+        w.services.push(service("default", "shadow"));
+        let came =
+            Changes { services: HashSet::from([("default".to_string(), "shadow".to_string())]), ..Changes::default() };
+        memo.changed(&came, &w).expect("one Service needs no pass over everything");
+        for address in ["10.0.1.1", "10.0.1.2"] {
+            w.slices.retain(|slice| slice.name_any() != "shadow-abc");
+            w.slices.push(slice("shadow", json!([{"addresses": [address]}])));
+            let moved =
+                Changes { slices: HashSet::from([key(w.slices.last().unwrap().as_ref())]), ..Changes::default() };
+            memo.changed(&moved, &w).expect("one slice needs no pass over everything");
+            let served = &memo.gateways()[0].snapshot.listeners[0].routes[0];
+            assert_eq!(served.mirrors[0].endpoints, vec![format!("{address}:8080").parse::<SocketAddr>().unwrap()]);
+            assert_eq!(memo.gateways()[0].snapshot, translate(&w, CONTROLLER).gateways[0].snapshot);
+        }
     }
 
     #[test]

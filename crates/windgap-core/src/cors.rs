@@ -7,6 +7,16 @@ use http::header::{
 };
 use http::{HeaderName, HeaderValue};
 
+/// The headers a CORS answer is made of.
+pub const CORS_HEADERS: [HeaderName; 6] = [
+    ACCESS_CONTROL_ALLOW_ORIGIN,
+    ACCESS_CONTROL_ALLOW_CREDENTIALS,
+    ACCESS_CONTROL_ALLOW_METHODS,
+    ACCESS_CONTROL_ALLOW_HEADERS,
+    ACCESS_CONTROL_EXPOSE_HEADERS,
+    ACCESS_CONTROL_MAX_AGE,
+];
+
 /// The CORS filter of a route rule.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Cors {

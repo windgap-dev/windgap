@@ -8,14 +8,15 @@ use async_trait::async_trait;
 use http::header::{
     ACCESS_CONTROL_REQUEST_HEADERS, ACCESS_CONTROL_REQUEST_METHOD, CONTENT_LENGTH, HOST, LOCATION, ORIGIN, VARY,
 };
-use http::{HeaderName, HeaderValue, Method};
+use http::{HeaderName, HeaderValue, Method, Uri};
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::protocols::http::ServerSession;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorSource, ErrorType, Result};
 use windgap_core::{
-    BackendProtocol, CompiledRoute, HeaderModifier, PathMatch, PathModifier, Pick, Redirect, RequestView, RoutingTable,
+    BackendProtocol, CORS_HEADERS, CompiledRoute, HeaderModifier, PathMatch, PathModifier, Pick, Redirect, RequestView,
+    RoutingTable,
 };
 
 use crate::access::{AccessLog, Entry};
@@ -312,7 +313,11 @@ fn rewrite(
     }
     if let (Some(new_path), Some(matched)) = (new_path, route.matched(matcher)) {
         let target = target(new_path, &matched.path, asked);
-        request.set_uri(target.parse().map_err(|_| status(500, "the route's new path is no path"))?);
+        let no_path = |_| status(500, "the route's new path is no path");
+        // The host of an HTTP/2 request is in its address: it stays.
+        let mut parts = request.uri.clone().into_parts();
+        parts.path_and_query = Some(target.parse().map_err(no_path)?);
+        request.set_uri(Uri::from_parts(parts).or_else(|_| target.parse()).map_err(no_path)?);
     }
     Ok(())
 }
@@ -445,6 +450,10 @@ impl ProxyHttp for Gateway {
         let left = |deadline: Option<Instant>| deadline.map(|at| at.saturating_duration_since(Instant::now()));
         if ctx.tries > 0 {
             ctx.tried.push(addr);
+            // The body so far passes the body filter again on a new try.
+            if let Some(mirrored) = &mut ctx.mirrored {
+                mirrored.restart();
+            }
             if let Some(retry) = route.retry() {
                 let wait = spread(retry.wait(u32::try_from(ctx.tries).unwrap_or(u32::MAX)));
                 tokio::time::sleep(left(ctx.deadline).map_or(wait, |left| wait.min(left))).await;
@@ -536,6 +545,10 @@ impl ProxyHttp for Gateway {
             change_response(&backend.response_headers, upstream_response)?;
         }
         if let Some(cors) = route.cors() {
+            // The route's policy stands in place of the backend's own.
+            for name in CORS_HEADERS {
+                upstream_response.remove_header(&name);
+            }
             if let Some(origin) = &ctx.origin {
                 for (name, value) in cors.answer(origin, upstream_response.headers.keys()) {
                     upstream_response.insert_header(name, value)?;

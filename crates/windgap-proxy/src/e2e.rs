@@ -205,10 +205,12 @@ struct Reply {
     /// The body goes out in this many parts, `gap` apart.
     parts: usize,
     gap: Duration,
+    /// Header lines of its own, each ending in `\r\n`.
+    headers: &'static str,
 }
 
 fn reply(status: u16) -> Reply {
-    Reply { status, after: Duration::ZERO, body: b"ok".to_vec(), parts: 1, gap: Duration::ZERO }
+    Reply { status, after: Duration::ZERO, body: b"ok".to_vec(), parts: 1, gap: Duration::ZERO, headers: "" }
 }
 
 type Hits = Arc<Mutex<Vec<Hit>>>;
@@ -256,9 +258,10 @@ async fn serve(mut stream: TcpStream, hits: Hits, answer: Answer) -> std::io::Re
     };
     tokio::time::sleep(reply.after).await;
     let head = format!(
-        "HTTP/1.1 {} Test\r\ncontent-length: {}\r\nconnection: close\r\n{BACKEND_HEADERS}\r\n",
+        "HTTP/1.1 {} Test\r\ncontent-length: {}\r\nconnection: close\r\n{BACKEND_HEADERS}{}\r\n",
         reply.status,
-        reply.body.len()
+        reply.body.len(),
+        reply.headers
     );
     stream.write_all(head.as_bytes()).await?;
     let size = reply.body.len().div_ceil(reply.parts.max(1)).max(1);
@@ -681,7 +684,9 @@ async fn a_query_parameter_picks_the_route_and_a_backend_has_its_own_headers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_browser_is_told_which_origins_may_read_an_answer() {
-    let backend = Upstream::start(|_, _| reply(200)).await;
+    // A backend with a CORS answer of its own, wider than the route's.
+    let own = "access-control-allow-origin: *\r\naccess-control-allow-methods: DELETE\r\n";
+    let backend = Upstream::start(move |_, _| Reply { headers: own, ..reply(200) }).await;
     let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
     let mut open = route("/", &[backend.addr]);
     open.cors = Some(Cors {
@@ -719,10 +724,12 @@ async fn a_browser_is_told_which_origins_may_read_an_answer() {
     assert_eq!(allowed.header("access-control-allow-origin"), Some("https://www.shop.test"));
     assert_eq!(allowed.header("access-control-allow-credentials"), Some("true"));
     assert_eq!(allowed.header("access-control-expose-headers"), Some("x-from"));
+    assert_eq!(allowed.header("access-control-allow-methods"), None);
     assert_eq!(allowed.header("vary"), Some("origin"));
     let refused = exchange(proxy.http(), &from("https://evil.test")).await;
     assert_eq!(refused.status, 200);
     assert_eq!(refused.header("access-control-allow-origin"), None);
+    assert_eq!(refused.header("access-control-allow-methods"), None);
     assert_eq!(refused.header("vary"), Some("origin"));
     // An OPTIONS request that is no preflight is the backend's to answer.
     let plain = exchange(proxy.http(), &request("OPTIONS", "/cart", "connection: close\r\n", b"")).await;
@@ -785,6 +792,62 @@ async fn a_mirror_gets_a_copy_and_its_answer_is_dropped() {
     assert_eq!(hits_of(&backend, 9).await.len(), 9);
     tokio::time::sleep(ms(200)).await;
     assert_eq!(shadow.hits().len(), 8);
+}
+
+/// A backend that answers its first connection with 503 once it has the
+/// start of a body, and every later one with 200 and the body it got.
+async fn failing_once_mid_body(start: &'static [u8]) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut first = true;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let failing = std::mem::take(&mut first);
+            tokio::spawn(async move {
+                if failing {
+                    let wanted = [b"\r\n\r\n".as_slice(), start].concat();
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while !raw.windows(wanted.len()).any(|window| window == wanted) {
+                        let read = stream.read(&mut chunk).await.ok().filter(|read| *read > 0)?;
+                        raw.extend_from_slice(&chunk[..read]);
+                    }
+                    let answer = "HTTP/1.1 503 Test\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    return stream.write_all(answer.as_bytes()).await.ok();
+                }
+                let (_, body) = read_message(&mut stream).await?;
+                let head = format!("HTTP/1.1 200 Test\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                stream.write_all(&[head.as_bytes(), &body].concat()).await.ok()
+            });
+        }
+    });
+    backend
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mirror_gets_the_body_once_when_a_request_is_tried_again() {
+    let shadow = Upstream::start(|_, _| reply(200)).await;
+    let mut tried = route("/", &[failing_once_mid_body(b"AB").await]);
+    tried.retry = retry(1, &[503], ms(10));
+    let (numerator, denominator) = (1, 1);
+    let shadowed =
+        Mirror { name: "shadow".into(), endpoints: vec![shadow.addr], numerator, denominator, ..Mirror::default() };
+    tried.mirrors = vec![shadowed];
+    let proxy = Proxy::start(http(vec![tried]), limits()).await;
+
+    // The body comes in two parts, and the first try fails between them.
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
+    let head = "PUT /order HTTP/1.1\r\nhost: test.local\r\nconnection: close\r\ncontent-length: 4\r\n\r\nAB";
+    stream.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(ms(200)).await;
+    stream.write_all(b"CD").await.unwrap();
+    let got = read_to_close(&mut stream, started).await;
+    assert_eq!((got.status, got.body.as_slice()), (200, b"ABCD".as_slice()));
+
+    let copies = hits_of(&shadow, 1).await;
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].body, b"ABCD");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1288,10 +1351,14 @@ async fn http2_only() -> SocketAddr {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http2_without_tls_works_to_a_backend_and_from_a_client() {
-    let mut over_http2 = route("/", &[http2_only().await]);
+    let backend = http2_only().await;
+    let mut over_http2 = route("/", &[backend]);
     over_http2.backends[0].protocol = BackendProtocol::H2c;
+    let mut moved = route("/old", &[backend]);
+    moved.backends[0].protocol = BackendProtocol::H2c;
+    moved.rewrite = Some(Rewrite { hostname: None, path: Some(PathModifier::Prefix("/new".into())) });
     let plain = Upstream::start(|_, _| reply(200)).await;
-    let proxy = Proxy::start(http(vec![over_http2, route("/p", &[plain.addr])]), limits()).await;
+    let proxy = Proxy::start(http(vec![over_http2, moved, route("/p", &[plain.addr])]), limits()).await;
 
     // An HTTP/1 client reaches a backend that speaks HTTP/2 only.
     let got = get(proxy.http(), "/from-http1").await;
@@ -1301,13 +1368,16 @@ async fn http2_without_tls_works_to_a_backend_and_from_a_client() {
     let stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
     let (mut client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
     tokio::spawn(connection);
-    let head = http::Request::builder().uri("http://test.local/from-http2").body(()).unwrap();
-    let (answer, _) = client.send_request(head, true).unwrap();
-    let answer = tokio::time::timeout(PATIENCE, answer).await.expect("an answer in time").expect("an answer");
-    assert_eq!(answer.status(), 200);
-    let mut receiving = answer.into_body();
-    let part = receiving.data().await.expect("a body").expect("the body");
-    assert_eq!(part.as_ref(), b"/from-http2");
+    // A new path keeps the host, which HTTP/2 has in the address.
+    for (asked, wanted) in [("/from-http2", "/from-http2"), ("/old/item", "/new/item")] {
+        let head = http::Request::builder().uri(format!("http://test.local{asked}")).body(()).unwrap();
+        let (answer, _) = client.send_request(head, true).unwrap();
+        let answer = tokio::time::timeout(PATIENCE, answer).await.expect("an answer in time").expect("an answer");
+        assert_eq!(answer.status(), 200, "{asked}");
+        let mut receiving = answer.into_body();
+        let part = receiving.data().await.expect("a body").expect("the body");
+        assert_eq!(part.as_ref(), wanted.as_bytes());
+    }
 
     // An HTTP/1 request shorter than a preface is read at once.
     let short = exchange(proxy.http(), b"GET /p HTTP/1.0\r\n\r\n").await;

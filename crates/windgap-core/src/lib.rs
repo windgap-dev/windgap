@@ -10,7 +10,7 @@ mod patch;
 mod snapshot;
 mod table;
 
-pub use cors::{Cors, CorsPolicy};
+pub use cors::{CORS_HEADERS, Cors, CorsPolicy};
 pub use host::{HostPattern, normalize_host};
 pub use patch::{Patch, PatchError, RoutesPatch};
 pub use snapshot::{
