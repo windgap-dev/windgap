@@ -6,6 +6,8 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+## 0.3.0
+
 ### Added
 
 - **Twelve more Gateway API features are named in the GatewayClass status**, so tools and the conformance suite see them: method matches, redirects of the scheme and the port, the redirect status codes 303, 307 and 308, a `parentRef` with a `port`, listeners on port 8080, WebSocket backends, named rules, and a Gateway address without a value. Windgap did all of this before and now passes the conformance tests for it: 35 tests of 19 extended features. See [docs/gateway-api.md](docs/gateway-api.md#conformance).
