@@ -115,7 +115,7 @@ docker buildx imagetools inspect ghcr.io/windgap-dev/windgap-proxy:1.4.2 --forma
 Security, under Settings > Advanced Security:
 
 - **Private vulnerability reporting: on.** [SECURITY.md](SECURITY.md) sends reporters there.
-- **Dependabot alerts and security updates: on.**
+- **Dependabot alerts and security updates: on.** Its version updates are off: Renovate opens those pull requests.
 - **Secret scanning and push protection: on.**
 - **Code scanning default setup: off.** The `Security` workflow runs CodeQL itself.
 
@@ -143,7 +143,7 @@ Pull requests, under Settings > General:
 
 Renovate, under the organization's Settings > GitHub Apps:
 
-- Install the [Renovate app](https://github.com/apps/renovate) for this repository only. It reads [.github/renovate.json5](.github/renovate.json5), which limits it to the tools that Dependabot cannot update: [docs/development.md](docs/development.md) lists them
+- Install the [Renovate app](https://github.com/apps/renovate) for this repository only. It opens the pull requests for new versions, as [.github/renovate.json5](.github/renovate.json5) tells it: [docs/development.md](docs/development.md#dependency-updates) lists what it updates
 - Its branches are named `chore/renovate-*`, which the ruleset for the names of branches allows
 
 Actions, under Settings > Actions > General:
@@ -158,4 +158,4 @@ After the first release:
 - **Packages:** make the four packages public (two images, two charts) and check that each one is linked to this repository.
 - **Immutable releases: on**, so the assets and the tag of a published release cannot change.
 
-Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label of Dependabot. The `Label` workflow sets them from the title of a pull request. It has no right to label a pull request from a fork: set the labels that its title asks for before you merge it.
+Labels: `breaking`, `feature`, `security` and `skip-changelog`, next to the `bug` label of GitHub and the `dependencies` label. The `Label` workflow sets them from the title of a pull request. It has no right to label a pull request from a fork: set the labels that its title asks for before you merge it.

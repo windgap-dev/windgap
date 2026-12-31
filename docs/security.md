@@ -52,7 +52,7 @@ Controller and proxies run as a non-root user with a read-only root filesystem, 
 ## Dependencies and images
 
 - CI runs [`cargo deny`](https://github.com/EmbarkStudios/cargo-deny) on every change and once a day: known vulnerabilities, licenses, and crates from unknown sources fail the build. The rules are in [`deny.toml`](../deny.toml).
-- GitHub Actions are pinned by commit and the Dockerfiles' base images by digest. Dependabot proposes the updates, a week after a version comes out.
+- GitHub Actions are pinned by commit and the Dockerfiles' base images by digest. Renovate proposes the updates, a week after a version comes out, and Dependabot the fixes for a security alert.
 - [Trivy](https://github.com/aquasecurity/trivy) scans every change for vulnerable dependencies, secrets, and risky settings in the Dockerfiles and charts, and scans the built images. The images of the latest release are scanned again every week. The exceptions are in [`.trivyignore.yaml`](../.trivyignore.yaml), each with its reason.
 - [CodeQL](https://codeql.github.com) analyses the Rust code and the workflows, and [zizmor](https://github.com/zizmorcore/zizmor) checks the workflows for patterns that leak a token.
 - The binaries carry the list of the crates they were built from ([cargo-auditable](https://github.com/rust-secure-code/cargo-auditable)), so an image scanner finds a vulnerable dependency in an image you run.
