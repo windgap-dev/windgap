@@ -21,7 +21,7 @@ use windgap_core::{HeaderModifier, Listener, PathMatch, Redirect, Retry, Route, 
 use crate::access::{AccessLog, Sink};
 use crate::admin::Admin;
 use crate::drain::Lifecycle;
-use crate::gateway::{Gateway, Listener as Bound, Timeouts};
+use crate::gateway::{Gateway, Limits, Listener as Bound, Timeouts};
 use crate::tls::CertStore;
 
 /// Longest wait for anything in a test.
@@ -76,6 +76,21 @@ impl Proxy {
     /// A proxy with this many threads, each in a runtime of its own, and
     /// this read buffer for a client connection.
     async fn start_with(snapshot: Snapshot, timeouts: Timeouts, threads: usize, read_buffer: usize) -> Self {
+        Self::launch(snapshot, timeouts, Limits::default(), threads, read_buffer).await
+    }
+
+    /// A proxy that refuses what is over `limits`, with this many threads.
+    async fn start_limited(snapshot: Snapshot, limits: Limits, threads: usize) -> Self {
+        Self::launch(snapshot, self::limits(), limits, threads, crate::READ_BUFFER).await
+    }
+
+    async fn launch(
+        snapshot: Snapshot,
+        timeouts: Timeouts,
+        limits: Limits,
+        threads: usize,
+        read_buffer: usize,
+    ) -> Self {
         let mut ports = HashMap::new();
         let mut listeners = HashMap::new();
         for listener in &snapshot.listeners {
@@ -94,7 +109,7 @@ impl Proxy {
             pingora::tls::install_default_crypto_provider();
             let certs = Arc::new(ArcSwap::from_pointee(CertStore::build(&snapshot, &CertStore::default())));
             let table = Arc::new(ArcSwap::from_pointee(RoutingTable::compile(&snapshot)));
-            let app = Gateway::new(table, listeners.clone(), shared.clone(), timeouts, log);
+            let app = Gateway::new(table, listeners.clone(), shared.clone(), timeouts, limits, log);
             let shares = crate::runtimes::split(threads, threads);
             let host = [127, 0, 0, 1].into();
             let proxies =
@@ -908,9 +923,8 @@ async fn http2_requests_share_a_connection_and_are_tried_again() {
     assert_eq!(hits.iter().filter(|hit| hit.path == hits[0].path).count(), 2);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_websocket_lives_while_data_moves() {
-    // Answers an upgrade and sends back what it gets.
+/// A backend that answers an upgrade and sends back what it gets.
+async fn echoing() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -928,15 +942,27 @@ async fn a_websocket_lives_while_data_moves() {
             });
         }
     });
-    let timeouts = Timeouts { client: Some(ms(600)), backend: Some(ms(600)), ..limits() };
-    let proxy = Proxy::start(http(vec![route("/", &[backend])]), timeouts).await;
+    backend
+}
 
-    let mut stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
+/// A connection to the proxy that a backend took as a WebSocket.
+async fn upgraded(port: u16) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let upgrade = "GET /chat HTTP/1.1\r\nhost: test.local\r\nconnection: Upgrade\r\nupgrade: websocket\r\n\
                    sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     stream.write_all(upgrade.as_bytes()).await.unwrap();
     let (head, _) = read_message(&mut stream).await.expect("an answer");
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    stream
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_websocket_lives_while_data_moves() {
+    let backend = echoing().await;
+    let timeouts = Timeouts { client: Some(ms(600)), backend: Some(ms(600)), ..limits() };
+    let proxy = Proxy::start(http(vec![route("/", &[backend])]), timeouts).await;
+
+    let mut stream = upgraded(proxy.http()).await;
 
     // Longer than both limits in total, never silent for as long as one.
     let opened = Instant::now();
@@ -977,5 +1003,197 @@ async fn a_backend_that_does_not_take_the_connection_gets_504_or_another_try() {
     let got = send(proxy.http(), "POST", "/tried", b"x=1").await;
     assert_eq!(got.status, 200);
     assert!(about(got.took, ms(400)), "{:?}", got.took);
+    assert_eq!(backend.hits().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_over_the_limit_gets_413() {
+    let backend = Upstream::start(|_, hit| Reply { body: hit.body.clone(), ..reply(200) }).await;
+    let socket = echoing().await;
+    let mut chat = route("/chat", &[socket]);
+    chat.name = "default/chat".into();
+    let limits = Limits { request_body: Some(1000), ..Limits::default() };
+    let proxy = Proxy::start_limited(http(vec![chat, route("/", &[backend.addr])]), limits, 1).await;
+
+    // As large as the limit, with a length and in chunks.
+    let most = vec![b'a'; 1000];
+    let whole = send(proxy.http(), "POST", "/most", &most).await;
+    assert_eq!(whole.status, 200);
+    assert!(whole.body == most);
+    let chunked = |body: &[u8]| {
+        let head =
+            "POST /chunks HTTP/1.1\r\nhost: test.local\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n";
+        let mut raw = head.as_bytes().to_vec();
+        for part in body.chunks(300) {
+            raw.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
+            raw.extend_from_slice(part);
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"0\r\n\r\n");
+        raw
+    };
+    assert_eq!(exchange(proxy.http(), &chunked(&most)).await.status, 200);
+    assert_eq!(backend.hits().len(), 2);
+
+    // One byte more. The length says so before the body is read.
+    let over = vec![b'a'; 1001];
+    assert_eq!(send(proxy.http(), "POST", "/over", &over).await.status, 413);
+    assert_eq!(backend.hits().len(), 2, "the pod did not get the request");
+    // In chunks the proxy learns it while it passes the body on.
+    assert_eq!(exchange(proxy.http(), &chunked(&over)).await.status, 413);
+    assert!(backend.hits().iter().all(|hit| hit.body.len() <= 1000), "no pod got a whole body over the limit");
+    let log = proxy.access_log();
+    assert_eq!(log.iter().filter(|line| line.contains("status=413")).count(), 2, "{log:?}");
+
+    // The data of a WebSocket is not a body.
+    let mut stream = upgraded(proxy.http()).await;
+    let sent = vec![b'w'; 4000];
+    stream.write_all(&sent).await.unwrap();
+    let mut received = vec![0u8; sent.len()];
+    tokio::time::timeout(PATIENCE, stream.read_exact(&mut received)).await.expect("an echo").expect("an open socket");
+    assert!(received == sent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_over_the_limit_gets_431() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let secure = Secure::new();
+    let mut snapshot = secure.listener(vec![route("/", &[backend.addr])]);
+    snapshot.listeners.extend(http(vec![route("/", &[backend.addr])]).listeners);
+    let limits = Limits { request_header: Some(2048), ..Limits::default() };
+    let proxy = Proxy::start_limited(snapshot, limits, 1).await;
+    let long = "a".repeat(2048);
+
+    let short = request("GET", "/short", "connection: close\r\nx-short: yes\r\n", b"");
+    assert_eq!(exchange(proxy.http(), &short).await.status, 200);
+    let headers = format!("connection: close\r\nx-long: {long}\r\n");
+    assert_eq!(exchange(proxy.http(), &request("GET", "/long", &headers, b"")).await.status, 431);
+
+    // HTTP/2 counts the headers of each request by its own rule.
+    let stream = secure.connect(&proxy, "secure.test", &[b"h2"]).await.expect("a handshake");
+    let (client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
+    tokio::spawn(connection);
+    let get = |path: &'static str, long: Option<&str>| {
+        let mut client = client.clone();
+        let mut head = http::Request::builder().uri(format!("https://secure.test{path}"));
+        if let Some(long) = long {
+            head = head.header("x-long", long);
+        }
+        async move {
+            let (answer, _) = client.send_request(head.body(()).unwrap(), true).unwrap();
+            answer.await.expect("an answer").status().as_u16()
+        }
+    };
+    assert_eq!(get("/short", None).await, 200);
+    assert_eq!(get("/long", Some(&long)).await, 431);
+    // The connection outlives the refused request.
+    assert_eq!(get("/again", None).await, 200);
+
+    let paths: Vec<String> = backend.hits().into_iter().map(|hit| hit.path).collect();
+    assert_eq!(paths, ["/short", "/short", "/again"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_proxy_closes_new_connections() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let limits = Limits { connections: Some(2), ..Limits::default() };
+    // Two runtimes, each with its own socket: the count is for the proxy.
+    let proxy = Proxy::start_limited(http(vec![route("/", &[backend.addr])]), limits, 2).await;
+    let port = proxy.http();
+
+    /// A connection that stays open after its request is answered.
+    async fn kept(port: u16) -> Option<TcpStream> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        stream.write_all(&request("GET", "/", "", b"")).await.ok()?;
+        let (head, _) = tokio::time::timeout(PATIENCE, read_message(&mut stream)).await.ok()??;
+        head.starts_with("HTTP/1.1 200").then_some(stream)
+    }
+    // The start of the proxy left a connection that it may still count.
+    let started = Instant::now();
+    let mut open = Vec::new();
+    while open.len() < 2 {
+        assert!(started.elapsed() < PATIENCE, "the proxy took no connection");
+        match kept(port).await {
+            Some(stream) => open.push(stream),
+            None => tokio::time::sleep(ms(20)).await,
+        }
+    }
+
+    for _ in 0..4 {
+        assert!(kept(port).await.is_none(), "a third connection was served");
+    }
+
+    // A place is free again when a connection ends.
+    open.pop();
+    let started = Instant::now();
+    let third = loop {
+        assert!(started.elapsed() < PATIENCE, "the proxy stayed full");
+        match kept(port).await {
+            Some(stream) => break stream,
+            None => tokio::time::sleep(ms(20)).await,
+        }
+    };
+    assert!(kept(port).await.is_none(), "a third connection was served");
+    drop((open, third));
+}
+
+/// What a failed check of Pingora's own limits asks for.
+const OWN_LIMITS: &str = "Pingora's own limits changed: correct \"Some limits hold without a setting\" in \
+                          docs/configuration.md and this test";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_proxys_own_limits_hold_without_a_setting() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let secure = Secure::new();
+    let mut snapshot = secure.listener(vec![route("/", &[backend.addr])]);
+    snapshot.listeners.extend(http(vec![route("/", &[backend.addr])]).listeners);
+    let proxy = Proxy::start(snapshot, limits()).await;
+
+    // HTTP/1: 256 headers and a head of 1 MiB.
+    let get = |path: &str, headers: String| request("GET", path, &format!("connection: close\r\n{headers}"), b"");
+    let headers = |count: usize| (0..count).map(|n| format!("x-{n}: a\r\n")).collect::<String>();
+    assert_eq!(exchange(proxy.http(), &get("/many", headers(200))).await.status, 200, "{OWN_LIMITS}");
+    assert_eq!(exchange(proxy.http(), &get("/more", headers(300))).await.status, 400, "{OWN_LIMITS}");
+    let long = |kib: usize| format!("x-long: {}\r\n", "a".repeat(kib * 1024));
+    assert_eq!(exchange(proxy.http(), &get("/long", long(1000))).await.status, 200, "{OWN_LIMITS}");
+    assert_eq!(exchange(proxy.http(), &get("/longer", long(1100))).await.status, 400, "{OWN_LIMITS}");
+
+    // HTTP/2: 64 KiB of headers, and 100 requests at a time on a connection.
+    let stream = secure.connect(&proxy, "secure.test", &[b"h2"]).await.expect("a handshake");
+    let (client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
+    tokio::spawn(connection);
+    for (path, kib, status) in [("/long", 60, 200), ("/longer", 70, 431)] {
+        let mut client = client.clone();
+        let uri = format!("https://secure.test{path}");
+        let head = http::Request::builder().uri(uri).header("x-long", "a".repeat(kib * 1024));
+        let (answer, _) = client.send_request(head.body(()).unwrap(), true).unwrap();
+        assert_eq!(answer.await.expect("an answer").status().as_u16(), status, "{kib} KiB: {OWN_LIMITS}");
+    }
+    assert_eq!(client.current_max_send_streams(), 100, "{OWN_LIMITS}");
+
+    let paths: Vec<String> = backend.hits().into_iter().map(|hit| hit.path).collect();
+    assert_eq!(paths, ["/many", "/long", "/long"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_above_pingoras_holds_for_http2_only() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let secure = Secure::new();
+    let mut snapshot = secure.listener(vec![route("/", &[backend.addr])]);
+    snapshot.listeners.extend(http(vec![route("/", &[backend.addr])]).listeners);
+    let limits = Limits { request_header: Some(2 * 1024 * 1024), ..Limits::default() };
+    let proxy = Proxy::start_limited(snapshot, limits, 1).await;
+
+    // More than HTTP/2 takes without the setting.
+    let stream = secure.connect(&proxy, "secure.test", &[b"h2"]).await.expect("a handshake");
+    let (mut client, connection) = h2::client::handshake(stream).await.expect("an HTTP/2 connection");
+    tokio::spawn(connection);
+    let head = http::Request::builder().uri("https://secure.test/long").header("x-long", "a".repeat(150 * 1024));
+    let (answer, _) = client.send_request(head.body(()).unwrap(), true).unwrap();
+    assert_eq!(answer.await.expect("an answer").status().as_u16(), 200);
+
+    // Under the setting, over what Pingora reads of an HTTP/1 head.
+    let headers = format!("connection: close\r\nx-long: {}\r\n", "a".repeat(1100 * 1024));
+    assert_eq!(exchange(proxy.http(), &request("GET", "/longer", &headers, b"")).await.status, 400, "{OWN_LIMITS}");
     assert_eq!(backend.hits().len(), 1);
 }

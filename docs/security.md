@@ -61,4 +61,4 @@ Controller and proxies run as a non-root user with a read-only root filesystem, 
 
 ## Limits to know
 
-- **Request size, header size and connection counts have no settings yet.** Pingora's defaults apply.
+- **Request bodies and client connections are not limited until you set a limit.** See [Limits](configuration.md#limits) for the three settings and for what Pingora limits by itself.

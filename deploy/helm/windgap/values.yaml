@@ -84,8 +84,8 @@ proxy:
     # never held up.
     enabled: true
   # More of the WindgapParameters spec for every Gateway, in the same form:
-  # autoscaling, timeouts, connection, service, pod, overlays. It wins over the
-  # values above.
+  # autoscaling, timeouts, limits, connection, service, pod, overlays. It wins
+  # over the values above.
   parameters: {}
 
 gatewayClass:

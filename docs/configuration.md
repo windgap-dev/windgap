@@ -16,7 +16,7 @@ Windgap is configured in two places:
 | `proxy.shutdown.drainTimeoutSeconds` | 60 | How long it then waits for the requests in flight |
 | `proxy.serviceType` | `LoadBalancer` | Type of each Gateway's Service |
 | `proxy.accessLog.enabled` | `true` | The [access log](#access-log) of every Gateway |
-| `proxy.parameters` | `{}` | Any other [`WindgapParameters`](#windgapparameters) field for every Gateway, such as `autoscaling`, `timeouts`, `connection`, `service`, `pod` and `overlays`. It wins over the values above |
+| `proxy.parameters` | `{}` | Any other [`WindgapParameters`](#windgapparameters) field for every Gateway, such as `autoscaling`, `timeouts`, `limits`, `connection`, `service`, `pod` and `overlays`. It wins over the values above |
 | `watchNamespaces` | all | The namespaces the controller works in, see [Security](security.md#what-the-controller-can-reach) |
 
 The `proxy.*` values are the defaults of every Gateway of the chart's GatewayClass. The values of the config stream, the NetworkPolicy and the roles are in [Security](security.md). Every value has a comment in [`values.yaml`](../deploy/helm/windgap/values.yaml).
@@ -115,6 +115,39 @@ Things to know:
 - **A WebSocket that stays silent for `clientSeconds` or `backendSeconds`, whichever is shorter, is closed.** Keep data moving in both directions, as WebSocket pings do, or raise both values for that Gateway.
 - **Keep `idleSeconds` above the idle time of the load balancer in front**, or the load balancer sends requests on connections the proxy has just closed.
 - **The first request header of a connection has a fixed limit of 60 seconds.** It comes from Pingora and has no setting.
+- **A change rolls the proxies.**
+
+## Limits
+
+A proxy limits neither the size of a request nor the number of its connections until you set a limit. Set one in `limits` of a Gateway's `WindgapParameters`, or for all Gateways in the Helm value `proxy.parameters.limits`. `0` means no limit and is the default of all three.
+
+| Field | What it limits | The client gets |
+|---|---|---|
+| `maxRequestBodyBytes` | The body of one request | `413` |
+| `maxRequestHeaderBytes` | The head of one request: the request line and all its headers | `431` |
+| `maxConnections` | The client connections one proxy holds at a time | The connection is closed |
+
+```yaml
+apiVersion: gateway.windgap.dev/v1alpha1
+kind: WindgapParameters
+metadata:
+  name: edge
+spec:
+  limits:
+    maxRequestBodyBytes: 10485760    # 10 MiB
+    maxRequestHeaderBytes: 65536     # 64 KiB
+    maxConnections: 20000
+```
+
+Things to know:
+
+- **Some limits hold without a setting.** They come from Pingora. An HTTP/1 request with a head over 1 MiB, or with more than 256 headers, gets `400`. An HTTP/2 request with more than 64 KiB of headers gets `431`, and an HTTP/2 connection carries at most 100 requests at a time. `maxRequestHeaderBytes` replaces the 64 KiB of HTTP/2, with a lower or a higher value. The others have no setting, so an HTTP/1 head over 1 MiB gets `400` whatever you set.
+- **A body with a `Content-Length` over the limit never reaches a backend.** A body without one, sent in chunks or over HTTP/2, is counted while it passes. The backend has then received the start of the request, but not its end.
+- **The data of a WebSocket is not counted** as a body.
+- **HTTP/1 and HTTP/2 count a head differently.** For HTTP/1 it is the bytes the client sent. For HTTP/2 it is the bytes of every header's name and value, plus 32 for each header.
+- **The proxy has read an HTTP/1 head when it checks it**, up to the 1 MiB above. The limit keeps large heads away from the backends. It does not lower what a proxy reads.
+- **`maxConnections` is for each proxy, not for the Gateway.** A Gateway with three replicas and a limit of 20000 holds up to 60000 connections, and with autoscaling the total moves with the replicas. A connection that waits for its next request counts too. The health port is not counted.
+- **A full proxy closes a new connection without an answer**, for TLS before the handshake. It writes a warning with the number it refused, at most every 10 seconds. A load balancer that checks the Gateway's port sees a full proxy as failed, so set the limit above what a proxy has in normal use.
 - **A change rolls the proxies.**
 
 ## Access log
