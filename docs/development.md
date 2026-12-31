@@ -8,7 +8,7 @@ task deny         # dependency rules in deny.toml, needs cargo-deny
 task licenses     # license texts of the dependencies, as the image build collects them, needs cargo-about
 task scan         # vulnerable dependencies, secrets and risky settings, needs trivy
 task version      # the version, and that the crates and both charts carry it
-task pins         # the files that repeat the Gateway API version or the Rust version agree
+task pins         # the files that repeat the Gateway API version or the Rust version agree, and each downloaded tool has its checksums
 task crd          # rewrites the WindgapParameters CRD in the CRD chart after a change to its Rust types
 cargo test -p windgap-core
 ```
@@ -31,6 +31,21 @@ Dependabot opens the pull requests for new versions of crates, Go modules, actio
 | Rust | `rust-toolchain.toml` | The `rust` image in `deploy/Dockerfile` and `bench/Dockerfile` |
 
 Dependabot raises the toolchain and the base images in one pull request, and both Gateway API modules in another. The CRDs and the tested version in the documentation are raised by hand, in that pull request.
+
+[Renovate](https://docs.renovatebot.com) opens the pull requests for the versions that Dependabot cannot read, and for nothing else ([`.github/renovate.json5`](../.github/renovate.json5)):
+
+| Tool | Pinned in |
+|---|---|
+| k3d and Task, with a checksum each | `.github/workflows/ci.yml` |
+| Trivy, with a checksum for each platform | `.github/actions/trivy/action.yml` |
+| `cargo-auditable`, `cargo-chef` and `cargo-about`, with a checksum for each platform | `deploy/Dockerfile` |
+| `actionlint` and `zizmor` | `.github/workflows/ci.yml` |
+
+Renovate raises a version and leaves the checksums, so the download fails in its pull request. On its branch, run `task pins:checksums` and push the result: it downloads each tool at the version its file names and writes the checksum of the download. Read the difference before you push it: the command trusts what the release serves at that moment.
+
+A new tool that is downloaded gets a `# renovate:` comment above its version, like the others, and a line in `deploy/pins.sh`.
+
+The versions in `bench/versions.env` are the ones the published benchmark ran with. Nothing raises them: they change when the benchmark runs again.
 
 ## Tests
 

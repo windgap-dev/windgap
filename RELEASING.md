@@ -141,6 +141,11 @@ Pull requests, under Settings > General:
 - Allow squash merging only, with the pull request title as the commit message and no description
 - Delete head branches automatically
 
+Renovate, under the organization's Settings > GitHub Apps:
+
+- Install the [Renovate app](https://github.com/apps/renovate) for this repository only. It reads [.github/renovate.json5](.github/renovate.json5), which limits it to the tools that Dependabot cannot update: [docs/development.md](docs/development.md) lists them
+- Its branches are named `chore/renovate-*`, which the ruleset for the names of branches allows
+
 Actions, under Settings > Actions > General:
 
 - Allow the actions of this organization and of GitHub, plus the others the workflows name: `docker/*`, `sigstore/cosign-installer`, `Swatinem/rust-cache`, `EmbarkStudios/cargo-deny-action` and `ossf/scorecard-action`

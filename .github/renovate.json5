@@ -1,0 +1,56 @@
+// Renovate raises the versions that Dependabot cannot read: the tools that a
+// workflow or a Dockerfile downloads or runs by version. Dependabot keeps the
+// crates, the Go modules, the actions, the Rust toolchain and the base
+// images, so no dependency is updated by both: .github/dependabot.yml.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  // Only the patterns below. Every other manager is Dependabot's work.
+  enabledManagers: ["custom.regex"],
+  // Branch names and titles as CONTRIBUTING.md asks: chore/renovate-trivy-0.x
+  // and "chore(deps): update dependency trivy to v0.78.0".
+  branchPrefix: "chore/renovate-",
+  semanticCommits: "enabled",
+  semanticCommitType: "chore",
+  semanticCommitScope: "deps",
+  // The Label workflow sets the labels from the title.
+  labels: [],
+  // Once a week, and a version that is a few days old has had time to be
+  // looked at: the same as Dependabot's schedule and cooldown.
+  schedule: ["* 0-5 * * 1"],
+  minimumReleaseAge: "7 days",
+  customManagers: [
+    {
+      // A version on the line below a comment that says what it is:
+      //   # renovate: datasource=github-releases depName=trivy packageName=aquasecurity/trivy
+      //   TRIVY_VERSION: 0.77.0
+      // The checksums next to such a version are not Renovate's to write:
+      // `task pins:checksums` does that, and the download fails until then.
+      customType: "regex",
+      managerFilePatterns: [
+        "/^\\.github/workflows/[^/]+\\.yml$/",
+        "/^\\.github/actions/[^/]+/action\\.yml$/",
+        "/(^|/)Dockerfile$/",
+      ],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: packageName=(?<packageName>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?\\s+(?:ARG )?\\w+(?:: |=)(?<currentValue>\\S+)",
+      ],
+    },
+    {
+      // A Go tool that a workflow runs by version: go run MODULE/cmd/NAME@v1.2.3
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/[^/]+\\.yml$/"],
+      matchStrings: [
+        "go run (?<depName>github\\.com/[^/\\s@]+/[^/\\s@]+)[^\\s@]*@(?<currentValue>v\\S+)",
+      ],
+      datasourceTemplate: "go",
+    },
+    {
+      // A Python tool that a workflow runs by version: pipx run NAME==1.2.3
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/[^/]+\\.yml$/"],
+      matchStrings: ["pipx run (?<depName>[\\w-]+)==(?<currentValue>\\S+)"],
+      datasourceTemplate: "pypi",
+    },
+  ],
+}

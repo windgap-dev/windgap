@@ -53,6 +53,11 @@ tasks:
     cmds:
       - deploy/pins.sh check
 
+  pins:checksums:
+    desc: Download each tool at the version its file names and write the checksum of the download
+    cmds:
+      - deploy/pins.sh checksums
+
   version:set:
     desc: "Write a new version into the crates, both charts and the changelog: task version:set -- 0.2.0"
     cmds:
