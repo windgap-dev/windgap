@@ -38,8 +38,9 @@ check() {
     problem "The title '${TITLE:-}' is not 'type: description' or 'type(scope): description'. The types are: ${types//|/, }. A breaking change has '!' before the colon."
   else
     [[ $description != *. ]] || problem "The title ends with a period."
-    # Dependabot writes its own titles, and they name whole module paths.
-    [[ ${BRANCH:-} == dependabot/* || ${#TITLE} -le $max_title ]] ||
+    # Dependabot and Renovate write their own titles, and they name whole
+    # module paths.
+    [[ ${BRANCH:-} == dependabot/* || ${BRANCH:-} == chore/renovate-* || ${#TITLE} -le $max_title ]] ||
       problem "The title has ${#TITLE} characters, and the limit is $max_title."
   fi
   if [[ ${FORK:-false} == true ]]; then

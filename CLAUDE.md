@@ -47,7 +47,7 @@ task licenses   # license texts for the images, needs cargo-about
 task crd        # after a change to the WindgapParameters types
 task scan       # vulnerable dependencies, secrets, risky settings, needs trivy
 task version    # the crates and both charts carry the same version, and the changelog describes it
-task pins       # the files that repeat the Gateway API version or the Rust version agree
+task pins       # the files that repeat the Gateway API version or the Rust version agree, and each downloaded tool has its checksums
 helm lint deploy/helm/windgap deploy/helm/windgap-crds
 ```
 
@@ -57,7 +57,7 @@ The dev cluster and the benchmark cluster use their own kubeconfig files, `.dev/
 
 - One version for the crates, both charts and both images. Change it only with `task version:set -- X.Y.Z`, never by hand in one file.
 - `RELEASING.md` says which number a change raises. A change that removes or renames a Helm value or a `WindgapParameters` field, or changes a default, is a breaking change: say so, and do not make one without the maintainer's decision.
-- Workflows pin every action by commit, with the version in a comment, and tools by version and checksum. After a change to `.github/`, run `actionlint` and `zizmor --offline .github`. `actionlint` checks the scripts inside the workflows only when `shellcheck` is installed: CI has it.
+- Workflows pin every action by commit, with the version in a comment, and tools by version and checksum. Renovate opens the pull requests for new versions of every dependency and tool: `docs/development.md` lists them. It leaves the checksum of a downloaded tool: `task pins:checksums` writes it. After a change to `.github/`, run `actionlint` and `zizmor --offline .github`. `actionlint` checks the scripts inside the workflows only when `shellcheck` is installed: CI has it.
 - The Gateway API version and the Rust version are written in more than one file: `docs/development.md` lists them. Raise every copy in one pull request, and add a new copy to `deploy/pins.sh`.
 - Never push a tag or publish anything. Releases are the maintainer's to start.
 

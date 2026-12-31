@@ -8,7 +8,7 @@ task deny         # dependency rules in deny.toml, needs cargo-deny
 task licenses     # license texts of the dependencies, as the image build collects them, needs cargo-about
 task scan         # vulnerable dependencies, secrets and risky settings, needs trivy
 task version      # the version, and that the crates and both charts carry it
-task pins         # the files that repeat the Gateway API version or the Rust version agree
+task pins         # the files that repeat the Gateway API version or the Rust version agree, and each downloaded tool has its checksums
 task crd          # rewrites the WindgapParameters CRD in the CRD chart after a change to its Rust types
 cargo test -p windgap-core
 ```
@@ -23,14 +23,32 @@ cargo test -p windgap-core
 | [`label.yml`](../.github/workflows/label.yml) | Every pull request from a branch of this repository, also when its title changes | The labels that the title asks for |
 | [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml` while the images build, then the version tags, the signatures, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
 
-Dependabot opens the pull requests for new versions of crates, Go modules, actions, the Rust toolchain and base images. Two versions are written in more than one file, and `task pins` fails when the copies disagree:
+## Dependency updates
 
-| Version | Decided by | Repeated in |
+[Renovate](https://docs.renovatebot.com) opens the pull requests for new versions, once a week and a week after a version comes out ([`.github/renovate.json5`](../.github/renovate.json5)). A version that fixes a security alert of GitHub does not wait: its pull request opens right away, with the title `fix(security): ...`.
+
+| What | Pinned in | Pull request |
 |---|---|---|
-| Gateway API | The conformance suite in `test/conformance/go.mod` | The `sigs.k8s.io/gateway-api` module in the same file, the CRDs in [install.md](install.md), and the tested version in `README.md` and [gateway-api.md](gateway-api.md). `task dev:up` reads it from `go.mod` |
-| Rust | `rust-toolchain.toml` | The `rust` image in `deploy/Dockerfile` and `bench/Dockerfile` |
+| Crates | `Cargo.toml`, `Cargo.lock` | One for all minor and patch versions, one for each major version |
+| Rust | `rust-toolchain.toml`, and the `rust` image in `deploy/Dockerfile` and `bench/Dockerfile` | One for all copies |
+| Gateway API | Both modules in `test/conformance/go.mod`, the CRDs in [install.md](install.md), and the tested version in `README.md` and [gateway-api.md](gateway-api.md). `task dev:up` reads it from `go.mod` | One for all copies |
+| Actions | The workflows, by commit | One for all |
+| Base images | The Dockerfiles, by digest | One for all rebuilt images, one for each new version |
+| k3d and Task, with a checksum each | `.github/workflows/ci.yml` | One for each tool |
+| Trivy, with a checksum for each platform | `.github/actions/trivy/action.yml` | One |
+| `cargo-auditable`, `cargo-chef` and `cargo-about`, with a checksum for each platform | `deploy/Dockerfile` | One for each tool |
+| `actionlint` and `zizmor` | `.github/workflows/ci.yml` | One for each tool |
 
-Dependabot raises the toolchain and the base images in one pull request, and both Gateway API modules in another. The CRDs and the tested version in the documentation are raised by hand, in that pull request.
+`task pins` fails when the copies of the Rust version or of the Gateway API version disagree, or when a downloaded tool has no checksum. CI runs it.
+
+Two kinds of pull request need a hand:
+
+- **A tool with a checksum.** Renovate raises the version and leaves the checksums, so the download fails. On its branch, run `task pins:checksums` and push the result: it downloads each tool at the version its file names and writes the checksum of the download. Read the difference before you push it: the command trusts what the release serves at that moment.
+- **Gateway API.** The `cluster` job prints the conformance report. Compare its numbers of passed tests with `README.md` and [gateway-api.md](gateway-api.md), and correct them in the pull request when they changed.
+
+A new tool that is downloaded gets a `# renovate:` comment above its version, like the others, and a line in `deploy/pins.sh`.
+
+Nothing raises the versions in `bench/versions.env` or the Fortio image in `bench/Dockerfile`: they are the ones the published benchmark ran with, and change when the benchmark runs again.
 
 ## Tests
 

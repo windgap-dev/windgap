@@ -1,0 +1,151 @@
+// Renovate opens the pull requests for new versions of everything the
+// repository pins: crates, Go modules, actions, the Rust toolchain, base
+// images, and the tools that a workflow or a Dockerfile downloads or runs by
+// version. It also opens the pull request that fixes a security alert of
+// GitHub: the alerts themselves stay a setting of the repository.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended", "helpers:pinGitHubActionDigests"],
+  enabledManagers: [
+    "cargo",
+    "rust-toolchain",
+    "gomod",
+    "github-actions",
+    "dockerfile",
+    "custom.regex",
+  ],
+  // The conformance suite lives in test/, which the preset above would skip.
+  ignorePaths: [],
+  // Branch names and titles as CONTRIBUTING.md asks: chore/renovate-rust
+  // and "chore(deps): update rust crates".
+  branchPrefix: "chore/renovate-",
+  semanticCommits: "enabled",
+  semanticCommitType: "chore",
+  semanticCommitScope: "deps",
+  // The Label workflow sets the labels from the title.
+  labels: [],
+  // Commits through GitHub's API, which signs them.
+  platformCommit: "enabled",
+  // Once a week. A version that is a few days old has had time to be looked
+  // at; an image digest carries no date, and is taken as it is.
+  schedule: ["* 0-5 * * 1"],
+  minimumReleaseAge: "7 days",
+  minimumReleaseAgeBehaviour: "timestamp-optional",
+  // A version that fixes a security alert waits for nothing: not for the
+  // schedule and not for the 7 days. Its title is "fix(security): ...", which
+  // gives it the `security` label.
+  vulnerabilityAlerts: {
+    schedule: [],
+    minimumReleaseAge: null,
+    semanticCommitType: "fix",
+    semanticCommitScope: "security",
+  },
+  // go.sum and the indirect requirements follow a raised module.
+  postUpdateOptions: ["gomodTidy"],
+  packageRules: [
+    {
+      description: "A newer version inside the range of Cargo.toml goes into Cargo.lock",
+      matchManagers: ["cargo"],
+      rangeStrategy: "update-lockfile",
+    },
+    {
+      description: "The crates in one pull request, except a new major version",
+      matchManagers: ["cargo"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "rust crates",
+    },
+    {
+      description: "The toolchain and the rust image of the Dockerfiles carry one version: deploy/pins.sh",
+      matchManagers: ["rust-toolchain", "dockerfile"],
+      matchDepNames: ["rust"],
+      groupName: "rust",
+    },
+    {
+      description: "Every copy of the Gateway API version in one pull request: deploy/pins.sh",
+      matchPackageNames: ["sigs.k8s.io/gateway-api", "sigs.k8s.io/gateway-api/conformance"],
+      groupName: "gateway api",
+      prBodyNotes: [
+        "The `cluster` job prints the conformance report. Compare its numbers of passed tests with `README.md` and `docs/gateway-api.md`.",
+      ],
+    },
+    {
+      description: "The Go version of the conformance suite follows its image, not a pull request of its own",
+      matchManagers: ["gomod"],
+      matchDepTypes: ["golang", "toolchain"],
+      enabled: false,
+    },
+    {
+      description: "The actions in one pull request",
+      matchManagers: ["github-actions"],
+      groupName: "actions",
+    },
+    {
+      description: "The runner images are chosen by hand",
+      matchDatasources: ["github-runners"],
+      enabled: false,
+    },
+    {
+      description: "Rebuilt base images in one pull request",
+      matchManagers: ["dockerfile"],
+      matchUpdateTypes: ["digest", "pinDigest"],
+      groupName: "base image digests",
+    },
+    {
+      description: "The syntax line of a Dockerfile follows the builder",
+      matchManagers: ["dockerfile"],
+      matchDepTypes: ["syntax"],
+      enabled: false,
+    },
+    {
+      description: "Fortio is part of the benchmark: bench/versions.env has the version the published results ran with",
+      matchPackageNames: ["fortio/fortio"],
+      enabled: false,
+    },
+  ],
+  customManagers: [
+    {
+      // A version on the line below a comment that says what it is:
+      //   # renovate: datasource=github-releases depName=trivy packageName=aquasecurity/trivy
+      //   TRIVY_VERSION: 0.77.0
+      // The checksums next to such a version are not Renovate's to write:
+      // `task pins:checksums` does that, and the download fails until then.
+      customType: "regex",
+      managerFilePatterns: [
+        "/^\\.github/workflows/[^/]+\\.yml$/",
+        "/^\\.github/actions/[^/]+/action\\.yml$/",
+        "/(^|/)Dockerfile$/",
+      ],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: packageName=(?<packageName>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?\\s+(?:ARG )?\\w+(?:: |=)(?<currentValue>\\S+)",
+      ],
+    },
+    {
+      // A Go tool that a workflow runs by version: go run MODULE/cmd/NAME@v1.2.3
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/[^/]+\\.yml$/"],
+      matchStrings: [
+        "go run (?<depName>github\\.com/[^/\\s@]+/[^/\\s@]+)[^\\s@]*@(?<currentValue>v\\S+)",
+      ],
+      datasourceTemplate: "go",
+    },
+    {
+      // A Python tool that a workflow runs by version: pipx run NAME==1.2.3
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/[^/]+\\.yml$/"],
+      matchStrings: ["pipx run (?<depName>[\\w-]+)==(?<currentValue>\\S+)"],
+      datasourceTemplate: "pypi",
+    },
+    {
+      // The Gateway API version where the documentation repeats it: the CRDs
+      // to install, and the version the conformance suite ran with.
+      customType: "regex",
+      managerFilePatterns: ["/^README\\.md$/", "/^docs/install\\.md$/", "/^docs/gateway-api\\.md$/"],
+      matchStrings: [
+        "gateway-api/releases/download/(?<currentValue>v[0-9.]+)/standard-install\\.yaml",
+        "conformance profile of Gateway API (?<currentValue>v[0-9.]+)",
+      ],
+      depNameTemplate: "sigs.k8s.io/gateway-api",
+      datasourceTemplate: "go",
+    },
+  ],
+}
