@@ -12,6 +12,9 @@ import (
 	"testing"
 
 	"sigs.k8s.io/gateway-api/conformance"
+	// The module with the API types, as a requirement of its own: an update
+	// of the suite then raises both, and the suite needs them at one version.
+	_ "sigs.k8s.io/gateway-api/pkg/consts"
 )
 
 func TestConformance(t *testing.T) {

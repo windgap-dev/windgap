@@ -15,7 +15,9 @@ vars:
   # The one version of the crates, the charts and the images.
   VERSION:
     sh: deploy/version.sh get
-  GATEWAY_API_VERSION: v1.7.1
+  # The version of the conformance suite in test/conformance/go.mod.
+  GATEWAY_API_VERSION:
+    sh: deploy/pins.sh gateway-api
   HOST_PORT: 8080
   HOST_TLS_PORT: 8443
 
@@ -45,6 +47,11 @@ tasks:
     desc: Print the version and check that the crates, both charts and the changelog carry it
     cmds:
       - deploy/version.sh check
+
+  pins:
+    desc: Check that the files that repeat the Gateway API version or the Rust version agree
+    cmds:
+      - deploy/pins.sh check
 
   version:set:
     desc: "Write a new version into the crates, both charts and the changelog: task version:set -- 0.2.0"

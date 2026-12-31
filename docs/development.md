@@ -8,6 +8,7 @@ task deny         # dependency rules in deny.toml, needs cargo-deny
 task licenses     # license texts of the dependencies, as the image build collects them, needs cargo-about
 task scan         # vulnerable dependencies, secrets and risky settings, needs trivy
 task version      # the version, and that the crates and both charts carry it
+task pins         # the files that repeat the Gateway API version or the Rust version agree
 task crd          # rewrites the WindgapParameters CRD in the CRD chart after a change to its Rust types
 cargo test -p windgap-core
 ```
@@ -22,7 +23,14 @@ cargo test -p windgap-core
 | [`label.yml`](../.github/workflows/label.yml) | Every pull request from a branch of this repository, also when its title changes | The labels that the title asks for |
 | [`release.yml`](../.github/workflows/release.yml) | A version tag | Everything in `ci.yml` while the images build, then the version tags, the signatures, the charts and the GitHub release. See [RELEASING.md](../RELEASING.md) |
 
-Dependabot opens the pull requests for new versions of crates, Go modules, actions and base images.
+Dependabot opens the pull requests for new versions of crates, Go modules, actions, the Rust toolchain and base images. Two versions are written in more than one file, and `task pins` fails when the copies disagree:
+
+| Version | Decided by | Repeated in |
+|---|---|---|
+| Gateway API | The conformance suite in `test/conformance/go.mod` | The `sigs.k8s.io/gateway-api` module in the same file, the CRDs in [install.md](install.md), and the tested version in `README.md` and [gateway-api.md](gateway-api.md). `task dev:up` reads it from `go.mod` |
+| Rust | `rust-toolchain.toml` | The `rust` image in `deploy/Dockerfile` and `bench/Dockerfile` |
+
+Dependabot raises the toolchain and the base images in one pull request, and both Gateway API modules in another. The CRDs and the tested version in the documentation are raised by hand, in that pull request.
 
 ## Tests
 

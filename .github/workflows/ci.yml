@@ -39,6 +39,8 @@ jobs:
       - run: helm lint deploy/helm/windgap-crds deploy/helm/windgap
       # The crates and both charts carry the same version.
       - run: deploy/version.sh check
+      # So do the files that repeat the Gateway API version or the Rust version.
+      - run: deploy/pins.sh check
 
   # The workflows themselves: syntax, and patterns that leak a token or run
   # code from a pull request. And the shell scripts of the repository.
