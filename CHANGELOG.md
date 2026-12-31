@@ -6,6 +6,10 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+### Breaking changes
+
+- **Listeners that share a port are isolated.** A request now reaches only the routes of the listener whose hostname fits its host best. Before, it could reach a route of any listener on that port. On HTTPS, a request for a host of another listener than the one its connection was made for now gets `421 Misdirected Request`, and the client opens a new connection for it. A port with one listener works as before. To upgrade, look at the Gateways with several listeners on one port: a route that was reached through a listener with a wider hostname, or with none, has to be attached to the listener that takes the request's host. Windgap passes the conformance tests of `GatewayHTTPListenerIsolation` and `GatewayHTTPSListenerDetectMisdirectedRequests`. See [docs/gateway-api.md](docs/gateway-api.md#listeners-that-share-a-port).
+
 ## 0.3.0
 
 ### Added

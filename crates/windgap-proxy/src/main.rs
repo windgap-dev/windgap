@@ -340,7 +340,7 @@ fn proxy_service(
     for (bind_port, listener) in listeners {
         if listener.tls {
             // No certificate files: the resolver serves what the controller sent.
-            let mut settings = TlsSettings::intermediate("", "")
+            let mut settings = TlsSettings::with_callbacks(Box::new(tls::KeepServerName))
                 .map_err(|error| anyhow::anyhow!("TLS settings for port {bind_port}: {error}"))?;
             settings.set_cert_resolver(Arc::new(tls::Resolver::new(listener.gateway_port, certs.clone())));
             settings.enable_h2();

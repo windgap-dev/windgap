@@ -15,6 +15,7 @@ use windgap_core::{CompiledRoute, Pick, Redirect, RequestView, RoutingTable};
 
 use crate::access::{AccessLog, Entry};
 use crate::drain::{InFlight, Lifecycle};
+use crate::tls::ServerName;
 
 /// A port the proxy listens on.
 #[derive(Debug, Clone, Copy)]
@@ -130,6 +131,12 @@ impl Gateway {
         let table = self.table.load();
         let req = session.req_header();
         let host = req.uri.host().or_else(|| req.headers.get(HOST)?.to_str().ok()).unwrap_or_default();
+        if listener.tls
+            && let Some(name) = server_name(session)
+            && table.misdirected(listener.gateway_port, name, host)
+        {
+            return Outcome::Fail(421);
+        }
         let view = RequestView { host, method: &req.method, path: req.uri.path(), headers: &req.headers };
         let Some(route) = table.find(listener.gateway_port, &view) else { return Outcome::Fail(404) };
         ctx.route = Some(route.clone());
@@ -153,6 +160,12 @@ impl Gateway {
             && !session.as_ref().retry_buffer_truncated()
             && session.response_written().is_none()
     }
+}
+
+/// The name the client asked for in the TLS handshake of its connection.
+fn server_name(session: &Session) -> Option<&str> {
+    let tls = session.as_downstream().digest()?.ssl_digest.as_ref()?;
+    tls.extension.get::<ServerName>().map(|name| name.0.as_str())
 }
 
 /// The sooner of two limits. `None` is no limit.

@@ -4,11 +4,11 @@ Windgap implements the [Gateway API](https://gateway-api.sigs.k8s.io/) v1.7, sta
 
 ## Conformance
 
-Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 35 tests of the 19 extended features it supports:
+Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 37 tests of the 21 extended features it supports:
 
 | Area | Extended features |
 |---|---|
-| Gateways | `GatewayAddressEmpty`, `GatewayInfrastructure`, `GatewayPort8080`, `ListenerSet` |
+| Gateways | `GatewayAddressEmpty`, `GatewayHTTPListenerIsolation`, `GatewayHTTPSListenerDetectMisdirectedRequests`, `GatewayInfrastructure`, `GatewayPort8080`, `ListenerSet` |
 | Route attachment and matching | `HTTPRouteDestinationPortMatching`, `HTTPRouteMethodMatching`, `HTTPRouteNamedRouteRule`, `HTTPRouteParentRefPort` |
 | Redirects | `HTTPRouteSchemeRedirect`, `HTTPRoutePortRedirect`, `HTTPRoute303RedirectStatusCode`, `HTTPRoute307RedirectStatusCode`, `HTTPRoute308RedirectStatusCode` |
 | Header changes | `HTTPRouteResponseHeaderModification` |
@@ -23,7 +23,7 @@ CI runs the suite on every change. To run it yourself, see [Development](develop
 
 | Area | Supported |
 |---|---|
-| Listeners | `HTTP`, and `HTTPS` with TLS terminated at the proxy (HTTP/2 and HTTP/1.1). Several listeners can share a port with different hostnames |
+| Listeners | `HTTP`, and `HTTPS` with TLS terminated at the proxy (HTTP/2 and HTTP/1.1). Several listeners can share a port with different hostnames: each request goes to one of them. See [Listeners that share a port](#listeners-that-share-a-port) |
 | ListenerSets | Listeners that other namespaces add to a Gateway whose `allowedListeners` takes them, each with its own hostname and certificate. See [ListenerSets](#listenersets) |
 | Certificates | A `kubernetes.io/tls` Secret per listener, also in another namespace with a `ReferenceGrant`. The first `certificateRef` is served |
 | Route attachment | `allowedRoutes` by namespace (`Same`, `All`, `Selector`) and by kind. A `parentRef` can name one listener with `sectionName`, or the listeners of one port with `port` |
@@ -40,8 +40,7 @@ CI runs the suite on every change. To run it yourself, see [Development](develop
 ## Roadmap
 
 - `TLS` listeners (passthrough), client certificates, TLS to backends
-- Listener isolation: where listeners share a port, a request reaches only the routes of the listener whose hostname fits it best. Today it can reach a route of another listener on that port. With it, `421` for a request on an HTTPS connection that was opened for another listener
-- Precedence between routes by the hostnames they were written with, where a listener's hostname narrows them
+- Precedence between routes by the hostnames they were written with (`GatewayRouteHostnameIntersectionPrecedence`). Today, where a listener's hostname narrows a route's hostname, the narrowed hostname decides which route is more specific
 - Addresses that a Gateway asks for in `spec.addresses`
 - Other filters: URL rewrites, redirects that change the path, mirrors, CORS, and filters on a `backendRef`
 - Regular expression matches of headers, and query parameter matches
@@ -50,6 +49,24 @@ CI runs the suite on every change. To run it yourself, see [Development](develop
 - Client certificates on the config stream between proxy and controller
 
 A route that uses an unsupported match or filter, or a path expression that does not compile, is rejected with `Accepted: False` and reason `UnsupportedValue`. It is not served partially.
+
+## Listeners that share a port
+
+Listeners of a Gateway and of its ListenerSets can have the same port with different hostnames. A request on that port is for one of them. With three listeners on a port, for `shop.example.com`, for `*.example.com` and one without a hostname:
+
+| A request for | Goes to the listener |
+|---|---|
+| `shop.example.com` | For `shop.example.com` |
+| `blog.example.com` | For `*.example.com` |
+| `other.test` | Without a hostname |
+
+Things to know:
+
+- **The hostname that fits best wins.** An exact hostname comes before a wildcard, a longer wildcard before a shorter one, and a listener without a hostname takes what is left.
+- **Only the routes of that listener can answer.** When none of them matches, the request gets `404`, also when a route of another listener on the port would match.
+- **On HTTPS, a request has to be for the listener its connection was made for.** The server name of the TLS handshake picks the listener and its certificate. A request on that connection for a host of another listener gets `421 Misdirected Request`, which tells the client to open a new connection for it. Browsers do that by themselves.
+- **A connection without a server name is not checked for `421`.** Its requests are routed by their host alone.
+- **A port with one listener works as before.**
 
 ## ListenerSets
 
