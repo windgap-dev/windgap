@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Settings of CodeRabbit, the AI review on pull requests. Its comments are
+# advice: the review of a maintainer decides.
+reviews:
+  # The summary goes into CodeRabbit's own comment: the description of a pull
+  # request stays the author's.
+  high_level_summary_in_walkthrough: true
+  # The Label workflow sets the labels from the title.
+  suggested_labels: false
+  suggested_reviewers: false
+  # Lock files, and files that a task writes.
+  path_filters:
+    - "!Cargo.lock"
+    - "!test/conformance/go.sum"
+    - "!deploy/helm/windgap-crds/templates/windgapparameters.yaml"
+    - "!docs/images/**"
+  auto_review:
+    # Version updates: CI and the scanners check those.
+    ignore_usernames: ["renovate[bot]"]

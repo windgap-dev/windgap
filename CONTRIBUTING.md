@@ -62,6 +62,8 @@ docs: explain the access log fields
 - **`task check` passes**, and `task deny` after a change to the dependencies.
 - **Conformance stays green.** A change to routing, status or the proxies should pass `task conformance`.
 
+**An AI review** by [CodeRabbit](https://www.coderabbit.ai) may comment on your pull request. Its comments are advice: answer the ones that are right and say why for the ones that are not. The review of a maintainer decides.
+
 ## License
 
 Windgap is licensed under the [Apache License 2.0](LICENSE). By contributing you agree that your contribution is licensed under the same license, as section 5 of the license says.
