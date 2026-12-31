@@ -6,6 +6,8 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+## 0.2.0
+
 ### Added
 
 - **Limits for request bodies, request heads and client connections.** `limits.maxRequestBodyBytes`, `limits.maxRequestHeaderBytes` and `limits.maxConnections` in `WindgapParameters` make a proxy answer `413` or `431`, or close a connection that is one too many. None is set by default, so nothing changes until you set one. Upgrade the `windgap-crds` chart first: it has the new fields. See [docs/configuration.md](docs/configuration.md#limits).
