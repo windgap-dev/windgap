@@ -25,7 +25,7 @@ cargo test -p windgap-core
 
 ## Dependency updates
 
-[Renovate](https://docs.renovatebot.com) opens the pull requests for new versions, once a week and a week after a version comes out ([`.github/renovate.json5`](../.github/renovate.json5)). Dependabot opens only the pull requests that fix a security alert.
+[Renovate](https://docs.renovatebot.com) opens the pull requests for new versions, once a week and a week after a version comes out ([`.github/renovate.json5`](../.github/renovate.json5)). A version that fixes a security alert of GitHub does not wait: its pull request opens right away, with the title `fix(security): ...`.
 
 | What | Pinned in | Pull request |
 |---|---|---|

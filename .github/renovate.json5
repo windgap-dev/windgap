@@ -1,7 +1,8 @@
 // Renovate opens the pull requests for new versions of everything the
 // repository pins: crates, Go modules, actions, the Rust toolchain, base
 // images, and the tools that a workflow or a Dockerfile downloads or runs by
-// version. GitHub's Dependabot keeps the security alerts and their fixes.
+// version. It also opens the pull request that fixes a security alert of
+// GitHub: the alerts themselves stay a setting of the repository.
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: ["config:recommended", "helpers:pinGitHubActionDigests"],
@@ -30,8 +31,15 @@
   schedule: ["* 0-5 * * 1"],
   minimumReleaseAge: "7 days",
   minimumReleaseAgeBehaviour: "timestamp-optional",
-  // Dependabot opens the pull requests that fix a security alert.
-  vulnerabilityAlerts: { enabled: false },
+  // A version that fixes a security alert waits for nothing: not for the
+  // schedule and not for the 7 days. Its title is "fix(security): ...", which
+  // gives it the `security` label.
+  vulnerabilityAlerts: {
+    schedule: [],
+    minimumReleaseAge: null,
+    semanticCommitType: "fix",
+    semanticCommitScope: "security",
+  },
   // go.sum and the indirect requirements follow a raised module.
   postUpdateOptions: ["gomodTidy"],
   packageRules: [

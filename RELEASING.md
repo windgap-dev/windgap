@@ -115,7 +115,7 @@ docker buildx imagetools inspect ghcr.io/windgap-dev/windgap-proxy:1.4.2 --forma
 Security, under Settings > Advanced Security:
 
 - **Private vulnerability reporting: on.** [SECURITY.md](SECURITY.md) sends reporters there.
-- **Dependabot alerts and security updates: on.** Its version updates are off: Renovate opens those pull requests.
+- **Dependabot alerts: on.** Dependabot security updates: off. Renovate reads the alerts and opens the pull request that fixes one.
 - **Secret scanning and push protection: on.**
 - **Code scanning default setup: off.** The `Security` workflow runs CodeQL itself.
 
@@ -140,11 +140,6 @@ Pull requests, under Settings > General:
 
 - Allow squash merging only, with the pull request title as the commit message and no description
 - Delete head branches automatically
-
-Renovate, under the organization's Settings > GitHub Apps:
-
-- Install the [Renovate app](https://github.com/apps/renovate) for this repository only. It opens the pull requests for new versions, as [.github/renovate.json5](.github/renovate.json5) tells it: [docs/development.md](docs/development.md#dependency-updates) lists what it updates
-- Its branches are named `chore/renovate-*`, which the ruleset for the names of branches allows
 
 Actions, under Settings > Actions > General:
 
