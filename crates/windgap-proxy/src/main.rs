@@ -324,24 +324,19 @@ fn proxy_service(
 ) -> anyhow::Result<Service<App>> {
     let idle_seconds = app.idle_seconds();
     let header_limit = app.limits().request_header;
-    let proxy = |h2c: bool| {
-        let mut proxy = HttpProxy::new(app.clone(), conf.clone());
-        proxy.handle_init_modules();
-        // HTTP/1 connections get the same limit per request, in the gateway.
-        let mut options = HttpServerOptions::default();
-        options.h2_idle_timeout = (idle_seconds > 0).then(|| Duration::from_secs(idle_seconds));
-        options.h2c = h2c;
-        proxy.server_options = Some(options);
-        if let Some(bytes) = header_limit {
-            // An HTTP/1 request is checked in the gateway.
-            let mut http2 = default_h2_options();
-            http2.max_header_list_size(bytes);
-            proxy.h2_options = Some(http2);
-        }
-        proxy
-    };
-    // Pingora takes HTTP/2 without TLS for a whole application or not at all.
-    let app = preface::ByPreface::new(proxy(false), proxy(true));
+    let mut proxy = HttpProxy::new(app, conf.clone());
+    proxy.handle_init_modules();
+    // HTTP/1 connections get the same limit per request, in the gateway.
+    let mut options = HttpServerOptions::default();
+    options.h2_idle_timeout = (idle_seconds > 0).then(|| Duration::from_secs(idle_seconds));
+    proxy.server_options = Some(options);
+    if let Some(bytes) = header_limit {
+        // An HTTP/1 request is checked in the gateway.
+        let mut http2 = default_h2_options();
+        http2.max_header_list_size(bytes);
+        proxy.h2_options = Some(http2);
+    }
+    let app = preface::ByPreface::new(proxy);
     let app = connections::Capped::new(app, connections.clone());
     let mut service = Service::new("Pingora HTTP Proxy Service".to_string(), app);
     service.set_connection_filter(connections.clone());

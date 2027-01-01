@@ -15,6 +15,7 @@ use pingora::connectors::http::Connector;
 use pingora::http::RequestHeader;
 use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorType, Result};
+use tokio::sync::OnceCell;
 use windgap_core::BackendProtocol;
 
 /// The largest request body that is copied. A request with a larger one is
@@ -63,7 +64,9 @@ pub struct Waits {
 /// Sends copies to mirrors. One for each runtime: the connections it keeps
 /// belong to the runtime that opened them.
 pub struct Mirrors {
-    connector: Connector,
+    /// Made for the first copy: a connector holds the system's root
+    /// certificates, and most proxies send no copy.
+    connector: OnceCell<Connector>,
     in_flight: AtomicUsize,
 }
 
@@ -78,7 +81,7 @@ impl Drop for Place {
 
 impl Mirrors {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { connector: Connector::new(None), in_flight: AtomicUsize::new(0) })
+        Arc::new(Self { connector: OnceCell::new(), in_flight: AtomicUsize::new(0) })
     }
 
     /// Sends a request to each of its mirrors, without waiting for any.
@@ -119,7 +122,11 @@ impl Mirrors {
         if protocol == BackendProtocol::H2c {
             peer.options.set_http_version(2, 2);
         }
-        let (mut session, _) = self.connector.get_http_session(&peer).await?;
+        // Reading the certificates takes a while: not on a thread that serves requests.
+        let made = || async { tokio::task::spawn_blocking(|| Connector::new(None)).await };
+        let connector = self.connector.get_or_try_init(made).await;
+        let connector = connector.map_err(|_| Error::explain(ErrorType::InternalError, "no connector for copies"))?;
+        let (mut session, _) = connector.get_http_session(&peer).await?;
         session.set_read_timeout(waits.silence);
         session.set_write_timeout(waits.silence);
         session.write_request_header(Box::new(head)).await?;
@@ -136,7 +143,7 @@ impl Mirrors {
                 return Ok(());
             }
         }
-        self.connector.release_http_session(session, &peer, None).await;
+        connector.release_http_session(session, &peer, None).await;
         Ok(())
     }
 }

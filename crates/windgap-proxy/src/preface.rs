@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use pingora::apps::ServerApp;
+use pingora::apps::{HttpServerApp, HttpServerOptions, ReusedHttpStream, ServerApp};
 use pingora::protocols::Stream;
+use pingora::protocols::http::ServerSession;
+use pingora::protocols::http::v2::server::H2Options;
 use pingora::protocols::l4::stream::Stream as Plain;
 use pingora::server::ShutdownWatch;
 use tokio::io::AsyncReadExt;
@@ -21,22 +23,53 @@ const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 /// Pingora waits for a first request header.
 pub const FIRST_BYTES: Duration = Duration::from_secs(60);
 
-/// Two applications for one listener: a connection without TLS that starts
-/// with an HTTP/2 preface goes to `http2`, every other one to `http1`.
-pub struct ByPreface<A> {
-    http1: Arc<A>,
-    /// Takes HTTP/2 without TLS.
-    http2: Arc<A>,
+/// An application as it takes HTTP/2 without TLS: the same one, with
+/// Pingora's switch for that on. Pingora has the switch for a whole
+/// application, and a second application would hold connectors of its own.
+pub struct OverHttp2<A> {
+    app: Arc<A>,
+    options: HttpServerOptions,
 }
 
-impl<A> ByPreface<A> {
-    pub fn new(http1: A, http2: A) -> Self {
-        Self { http1: Arc::new(http1), http2: Arc::new(http2) }
+#[async_trait]
+impl<A: HttpServerApp + Send + Sync + 'static> HttpServerApp for OverHttp2<A> {
+    async fn process_new_http(
+        self: &Arc<Self>,
+        session: ServerSession,
+        shutdown: &ShutdownWatch,
+    ) -> Option<ReusedHttpStream> {
+        self.app.process_new_http(session, shutdown).await
+    }
+
+    fn h2_options(&self) -> Option<H2Options> {
+        self.app.h2_options()
+    }
+
+    fn server_options(&self) -> Option<&HttpServerOptions> {
+        Some(&self.options)
+    }
+}
+
+/// One application for a listener, in two ways: a connection without TLS
+/// that starts with an HTTP/2 preface goes to `http2`, every other one to
+/// `http1`.
+pub struct ByPreface<A> {
+    http1: Arc<A>,
+    http2: Arc<OverHttp2<A>>,
+}
+
+impl<A: HttpServerApp> ByPreface<A> {
+    /// `app` itself leaves HTTP/2 without TLS off.
+    pub fn new(app: A) -> Self {
+        let http1 = Arc::new(app);
+        let mut options = http1.server_options().cloned().unwrap_or_default();
+        options.h2c = true;
+        Self { http2: Arc::new(OverHttp2 { app: http1.clone(), options }), http1 }
     }
 }
 
 #[async_trait]
-impl<A: ServerApp + Send + Sync + 'static> ServerApp for ByPreface<A> {
+impl<A: HttpServerApp + Send + Sync + 'static> ServerApp for ByPreface<A> {
     async fn process_new(self: &Arc<Self>, stream: Stream, shutdown: &ShutdownWatch) -> Option<Stream> {
         // A TLS connection has agreed on its protocol in the handshake.
         if !stream.as_any().is::<Plain>() {
@@ -64,12 +97,14 @@ impl<A: ServerApp + Send + Sync + 'static> ServerApp for ByPreface<A> {
         let http2 = tokio::time::timeout(FIRST_BYTES, start).await.ok()??;
         // The application reads the connection from its first byte.
         stream.rewind(&first[..read]);
-        let app = if http2 { &self.http2 } else { &self.http1 };
-        app.process_new(stream, shutdown).await
+        if http2 {
+            self.http2.process_new(stream, shutdown).await
+        } else {
+            self.http1.process_new(stream, shutdown).await
+        }
     }
 
     async fn cleanup(&self) {
         self.http1.cleanup().await;
-        self.http2.cleanup().await;
     }
 }
