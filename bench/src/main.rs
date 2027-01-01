@@ -6,6 +6,7 @@ mod attached;
 mod badconfig;
 mod change;
 mod cluster;
+mod features;
 mod http;
 mod listenerset;
 mod load;
@@ -32,6 +33,8 @@ enum Command {
     Serve(serve::Args),
     /// Requests per second and latency through each gateway.
     Traffic(traffic::Args),
+    /// Requests per second through a route that uses one feature of HTTPRoute.
+    Features(features::Args),
     /// CPU, memory and network of each gateway under many routes that change.
     Scale(scale::Args),
     /// The same under many ListenerSets, each with a certificate and routes of its own.
@@ -62,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Serve(args) => serve::run(args).await,
         Command::Traffic(args) => traffic::run(args).await,
+        Command::Features(args) => features::run(args).await,
         Command::Scale(args) => scale::run(args).await,
         Command::ListenerSet(args) => listenerset::run(args).await,
         Command::Probe(args) => probe::run(args).await,

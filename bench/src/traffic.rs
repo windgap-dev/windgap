@@ -39,26 +39,35 @@ pub struct Args {
     no_direct: bool,
 }
 
+/// What fortio asks a gateway for.
+pub struct Asked<'a> {
+    pub host: &'a str,
+    /// Path and query.
+    pub path: &'a str,
+    /// Headers besides Host, each as `name: value`.
+    pub headers: &'a [&'a str],
+}
+
 #[derive(Serialize)]
-struct Run {
-    gateway: String,
+pub struct Run {
+    pub gateway: String,
     connections: u32,
     /// Requests per second asked for. 0 is full speed.
     rate: u32,
-    requests_per_second: f64,
+    pub requests_per_second: f64,
     /// MiB uploaded per second. 0 without a payload.
     upload_mib_per_second: f64,
-    p50_ms: f64,
+    pub p50_ms: f64,
     p90_ms: f64,
-    p99_ms: f64,
+    pub p99_ms: f64,
     p999_ms: f64,
     max_ms: f64,
-    requests: u64,
+    pub requests: u64,
     /// Requests without a 200.
-    failed: u64,
+    pub failed: u64,
     /// CPU cores the proxy used. None for the backend alone.
-    proxy_cores: Option<f64>,
-    proxy_memory_mib: Option<f64>,
+    pub proxy_cores: Option<f64>,
+    pub proxy_memory_mib: Option<f64>,
 }
 
 pub async fn run(args: Args) -> Result<()> {
@@ -91,7 +100,8 @@ pub async fn run(args: Args) -> Result<()> {
             // Lets the connections of the run before close.
             tokio::time::sleep(Duration::from_secs(5)).await;
             let started = SystemTime::now();
-            let mut run = fortio(name, address, connections, rate, args.seconds, args.payload).await?;
+            let asked = Asked { host: HOST, path: "/", headers: &[] };
+            let mut run = fortio(name, address, &asked, connections, rate, args.seconds, args.payload).await?;
             if let Some(namespace) = proxy {
                 let used = usage.used(namespace, started, SystemTime::now());
                 run.proxy_cores = Some(used.cores);
@@ -176,7 +186,15 @@ fn rows<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Vec<String>> {
 }
 
 /// One fortio run against an address.
-async fn fortio(gateway: &str, address: &str, connections: u32, rate: u32, seconds: u64, payload: u64) -> Result<Run> {
+pub async fn fortio(
+    gateway: &str,
+    address: &str,
+    asked: &Asked<'_>,
+    connections: u32,
+    rate: u32,
+    seconds: u64,
+    payload: u64,
+) -> Result<Run> {
     let mut command = tokio::process::Command::new("fortio");
     command.args([
         "load",
@@ -200,7 +218,10 @@ async fn fortio(gateway: &str, address: &str, connections: u32, rate: u32, secon
         // With a payload fortio sends POST requests. It takes 256 KiB unless told more.
         command.args(["-payload-size", &payload.to_string(), "-maxpayloadsizekb", &(payload / 1024 + 1).to_string()]);
     }
-    command.args(["-H", &format!("Host: {HOST}"), &format!("http://{address}/")]);
+    for header in asked.headers {
+        command.args(["-H", header]);
+    }
+    command.args(["-H", &format!("Host: {}", asked.host), &format!("http://{address}{}", asked.path)]);
     let output = command.output().await.context("running fortio")?;
     let text = String::from_utf8_lossy(&output.stdout);
     let Some(start) = text.find('{') else {
