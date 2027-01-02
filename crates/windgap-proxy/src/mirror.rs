@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{CONNECTION, CONTENT_LENGTH, EXPECT, HOST, TE, TRANSFER_ENCODING, UPGRADE};
-use http::{Uri, Version};
+use http::{StatusCode, Uri, Version};
 use pingora::connectors::http::Connector;
 use pingora::http::RequestHeader;
 use pingora::upstreams::peer::HttpPeer;
@@ -134,7 +134,15 @@ impl Mirrors {
             session.write_request_body(part, false).await?;
         }
         session.finish_request_body().await?;
-        session.read_response_header().await?;
+        // Only the answer after the informational ones has a body.
+        loop {
+            session.read_response_header().await?;
+            match session.response_header().map(|head| head.status) {
+                Some(StatusCode::SWITCHING_PROTOCOLS) | None => return Ok(()),
+                Some(status) if status.is_informational() => {}
+                Some(_) => break,
+            }
+        }
         // A connection is kept only when its answer was read to the end.
         let mut read = 0;
         while let Some(part) = session.read_response_body().await? {

@@ -815,6 +815,62 @@ async fn a_mirror_gets_a_copy_and_its_answer_is_dropped() {
     assert_eq!(shadow.hits().len(), 8);
 }
 
+/// A mirror that answers every request with `103` and then `200`, on a
+/// connection it keeps. Counts its connections and its requests.
+async fn hinting_first() -> (SocketAddr, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (connections, requests) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let counts = (connections.clone(), requests.clone());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            counts.0.fetch_add(1, Ordering::SeqCst);
+            let requests = counts.1.clone();
+            tokio::spawn(async move {
+                while read_message(&mut stream).await.is_some() {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    let answer = "HTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\n\
+                                  HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                    stream.write_all(answer.as_bytes()).await.ok()?;
+                }
+                Some(())
+            });
+        }
+    });
+    (addr, connections, requests)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mirror_that_answers_early_first_keeps_its_connection() {
+    let backend = Upstream::start(|_, _| reply(200)).await;
+    let (shadow, connections, requests) = hinting_first().await;
+    let mut copied = route("/", &[backend.addr]);
+    copied.mirrors = vec![Mirror {
+        name: "shadow".into(),
+        endpoints: vec![shadow],
+        numerator: 1,
+        denominator: 1,
+        ..Mirror::default()
+    }];
+    let proxy = Proxy::start(http(vec![copied]), limits()).await;
+
+    // One connection from the client, so one runtime makes every copy.
+    let mut stream = TcpStream::connect(("127.0.0.1", proxy.http())).await.unwrap();
+    for sent in 1..=3 {
+        stream.write_all(b"GET / HTTP/1.1\r\nhost: test.local\r\n\r\n").await.unwrap();
+        let (head, _) = read_message(&mut stream).await.unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let started = Instant::now();
+        while requests.load(Ordering::SeqCst) < sent {
+            assert!(started.elapsed() < PATIENCE, "the mirror got {} of {sent}", requests.load(Ordering::SeqCst));
+            tokio::time::sleep(ms(10)).await;
+        }
+        // Time for the copy's answer to be read to its end.
+        tokio::time::sleep(ms(100)).await;
+    }
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
 /// A backend that answers its first connection with 503 once it has the
 /// start of a body, and every later one with 200 and the body it got.
 async fn failing_once_mid_body(start: &'static [u8]) -> SocketAddr {
