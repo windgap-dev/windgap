@@ -94,6 +94,8 @@ The controller translates the Gateway API resources into one snapshot for each G
 
 Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). [Development](docs/development.md) describes how to build and test Windgap.
 
+Questions go to [Discussions](https://github.com/windgap-dev/windgap/discussions): [SUPPORT.md](SUPPORT.md) says where to ask and what to expect. [GOVERNANCE.md](GOVERNANCE.md) says who decides, and [MAINTAINERS.md](MAINTAINERS.md) who maintains Windgap.
+
 ## Security
 
 To report a vulnerability, follow [SECURITY.md](SECURITY.md). How Windgap protects a cluster is in [Security](docs/security.md).
