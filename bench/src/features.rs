@@ -264,7 +264,7 @@ pub async fn run(args: Args) -> Result<()> {
                 // Mirrors still on their way arrive.
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 let reached = probe.mirrored().await.map(|now| now.saturating_sub(before));
-                mirrored_percent = reached.filter(|_| run.requests > 0).map(|n| n as f64 * 100.0 / run.requests as f64);
+                mirrored_percent = reached.and_then(|copies| share(copies, &run));
             }
             if *feature == Feature::Plain {
                 plain = Some(run.requests_per_second);
@@ -342,9 +342,26 @@ pub async fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// The share of a run's requests that `copies` are, in percent. The
+/// requests fortio sends before it counts are copied as well.
+fn share(copies: u64, run: &Run) -> Option<f64> {
+    let sent = run.requests + run.warmup;
+    (sent > 0).then_some(copies as f64 * 100.0 / sent as f64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mirrored_share_counts_the_requests_before_the_run() {
+        let result = json!({"DurationHistogram": {"Count": 936}, "WarmupCalls": 64});
+        let run = crate::traffic::parse("windgap", 64, 0, 0, &result).unwrap();
+        assert_eq!(share(1000, &run), Some(100.0));
+        assert_eq!(share(250, &run), Some(25.0));
+        let none = json!({"DurationHistogram": {"Count": 0}});
+        assert_eq!(share(0, &crate::traffic::parse("windgap", 64, 0, 0, &none).unwrap()), None);
+    }
 
     #[test]
     fn every_feature_has_a_route_and_a_host_of_its_own() {

@@ -63,6 +63,8 @@ pub struct Run {
     p999_ms: f64,
     max_ms: f64,
     pub requests: u64,
+    /// Requests fortio sent before it started to count: not in `requests`.
+    pub warmup: u64,
     /// Requests without a 200.
     pub failed: u64,
     /// CPU cores the proxy used. None for the backend alone.
@@ -231,7 +233,7 @@ pub async fn fortio(
     parse(gateway, connections, rate, payload, &result)
 }
 
-fn parse(gateway: &str, connections: u32, rate: u32, payload: u64, result: &Value) -> Result<Run> {
+pub fn parse(gateway: &str, connections: u32, rate: u32, payload: u64, result: &Value) -> Result<Run> {
     let histogram = &result["DurationHistogram"];
     let millis = |value: &Value| value.as_f64().unwrap_or(0.0) * 1000.0;
     let percentile = |wanted: f64| {
@@ -257,6 +259,7 @@ fn parse(gateway: &str, connections: u32, rate: u32, payload: u64, result: &Valu
         p999_ms: percentile(99.9),
         max_ms: millis(&histogram["Max"]),
         requests,
+        warmup: result["WarmupCalls"].as_u64().unwrap_or(0),
         failed: requests.saturating_sub(ok),
         proxy_cores: None,
         proxy_memory_mib: None,
@@ -277,9 +280,11 @@ mod tests {
                 "Percentiles": [{"Percentile": 50, "Value": 0.001}, {"Percentile": 99, "Value": 0.0125}],
             },
             "RetCodes": {"200": 990, "503": 10},
+            "WarmupCalls": 16,
         });
         let run = parse("windgap", 16, 0, 0, &result).unwrap();
         assert_eq!((run.requests, run.failed, run.requests_per_second), (1000, 10, 1234.5));
+        assert_eq!(run.warmup, 16);
         assert_eq!(run.upload_mib_per_second, 0.0);
         let upload = parse("windgap", 16, 0, 2 * 1024 * 1024, &result).unwrap();
         assert_eq!(upload.upload_mib_per_second, 2469.0);
