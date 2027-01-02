@@ -242,7 +242,7 @@ tasks:
         --overrides='{"spec":{"serviceAccountName":"conformance"}}'
         -- -test.v -test.timeout=3h -gateway-class=windgap -conformance-profiles=GATEWAY-HTTP
         -timeout-config-overrides=DeleteTimeout:90
-        -report-output=/tmp/report.yaml -organization=windgap -project=windgap -version={{.VERSION}}
+        -report-output=/tmp/report.yaml -organization=windgap-dev -project=windgap -version={{.VERSION}}
         -url=https://github.com/windgap-dev/windgap -contact=https://github.com/windgap-dev/windgap/issues
         {{.CLI_ARGS}}
       - >-
