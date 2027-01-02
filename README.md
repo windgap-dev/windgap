@@ -14,7 +14,7 @@ Windgap turns the Gateway API resources of a cluster into running proxies. A con
 - **Gateway API, tested for conformance.** `HTTPRoute` over HTTP and HTTPS, `ListenerSet`, `ReferenceGrant`, header changes, redirects, rewrites, CORS, mirrors, weights, timeouts and retries. Windgap passes all 40 core tests of the `GATEWAY-HTTP` conformance profile of Gateway API v1.7.1, and the 49 tests of the 32 extended features it supports.
 - **A fast data plane.** Each proxy runs one Pingora runtime for each CPU. In a [benchmark](bench/RESULTS.md) of seven gateways, Windgap served the most requests a second at every number of connections.
 - **Changes without reloads.** The controller sends a proxy only what changed, and the proxy swaps its routing table atomically. A new route is served in about 10 ms, and a change costs the same with ten routes and with ten thousand.
-- **A small footprint.** With 5,000 routes, the controller holds about 120 MiB and a proxy about 33 MiB.
+- **A small footprint.** With 5,000 routes, the controller holds about 120 MiB and a proxy about 41 MiB.
 - **Highly available by default.** Two controllers, two proxies for each Gateway, a PodDisruptionBudget and a graceful shutdown. Proxies keep serving when no controller runs.
 - **One set of proxies for each Gateway.** A Gateway's proxies have their own Deployment, Service and identity, and receive only that Gateway's routes and certificates, over an encrypted stream.
 - **Secure defaults.** Non-root pods with a read-only filesystem, a NetworkPolicy around the config stream, and release images that are signed and carry an SBOM.
