@@ -6,6 +6,8 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+## 0.5.0
+
 ### Added
 
 - **URL rewrites.** The `URLRewrite` filter of an `HTTPRoute` changes the host or the path of a request before it goes to the backend, with `ReplaceFullPath` or `ReplacePrefixMatch`. See [docs/gateway-api.md](docs/gateway-api.md#rewrites-and-new-paths).
