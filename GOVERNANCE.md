@@ -27,7 +27,7 @@ Windgap has one maintainer today. Take that into account before you put it in th
 What limits the risk:
 
 - **The repository holds everything.** The code, the tests, the conformance suite, the benchmark and the release workflow are in it. A release is built by the [`Release` workflow](.github/workflows/release.yml) from a tag, with no secret from outside GitHub, and [RELEASING.md](RELEASING.md) describes every step and every setting of the repository.
-- **The license lets anyone continue.** Under Apache-2.0 a fork can carry the project on.
+- **The license lets anyone continue.** Under Apache-2.0 a fork can carry the project on. The release workflow publishes to the registry of the organization that runs it, so a fork changes the two image repositories in [`values.yaml`](deploy/helm/windgap/values.yaml) and the organization name in the documentation to its own.
 - **A maintainer who stops says so.** They open an issue and add a notice to the README, and hand the project to active contributors or archive the repository.
 - **Ninety days without an answer means unmaintained.** When no maintainer has answered issues, pull requests and security reports for 90 days, anyone may open an issue that asks to take the project over. A maintainer who still has access hands it to contributors with merged pull requests.
 
