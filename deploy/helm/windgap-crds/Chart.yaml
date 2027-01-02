@@ -5,8 +5,23 @@ type: application
 version: 0.5.0
 appVersion: "0.5.0"
 home: https://github.com/windgap-dev/windgap
+icon: https://github.com/windgap-dev.png?size=256
 sources:
   - https://github.com/windgap-dev/windgap
 keywords: [gateway-api, gateway, ingress, proxy, pingora]
 annotations:
   artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: networking
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/windgap-dev/windgap/blob/main/docs/install.md
+    - name: Changelog
+      url: https://github.com/windgap-dev/windgap/blob/main/CHANGELOG.md
+    - name: support
+      url: https://github.com/windgap-dev/windgap/issues
+  artifacthub.io/crds: |
+    - kind: WindgapParameters
+      version: v1alpha1
+      name: windgapparameters.gateway.windgap.dev
+      displayName: WindgapParameters
+      description: Settings for the proxies of one Gateway, or of every Gateway of a GatewayClass

@@ -6,6 +6,10 @@ The notes of each [GitHub release](https://github.com/windgap-dev/windgap/releas
 
 ## Unreleased
 
+### Added
+
+- **The charts describe themselves.** Both charts carry a README, an icon and the metadata that [Artifact Hub](https://artifacthub.io) shows: the category, links to the documentation and, for `windgap-crds`, the `WindgapParameters` CRD.
+
 ## 0.5.0
 
 ### Added
