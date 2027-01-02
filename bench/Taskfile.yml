@@ -38,7 +38,7 @@ tasks:
       - k3d image import -c {{.BENCH_CLUSTER}} windgap-bench:{{.VERSION}}
 
   run:
-    desc: "Run one test: task bench:run -- traffic. Tests: traffic scale listenerset probe change rollout bad-config attached. GATEWAYS=a,b limits the gateways"
+    desc: "Run one test: task bench:run -- traffic. Tests: traffic features scale listenerset probe change rollout bad-config attached. GATEWAYS=a,b limits the gateways"
     cmds:
       - "{{.BENCH_ENV}} bench/run.sh {{.CLI_ARGS}}"
 
@@ -48,7 +48,7 @@ tasks:
       - "{{.BENCH_ENV}} bench/install.sh restart"
 
   all:
-    desc: Run every test at the size of bench/RESULTS.md, about two hours
+    desc: Run every test at the size of bench/RESULTS.md, about three hours
     cmds:
       - "{{.BENCH_ENV}} bench/run.sh bad-config"
       - "{{.BENCH_ENV}} bench/run.sh change"
@@ -60,6 +60,8 @@ tasks:
       # The tests that record memory start from new pods.
       - task: restart
       - "{{.BENCH_ENV}} bench/run.sh traffic"
+      - task: restart
+      - "{{.BENCH_ENV}} bench/run.sh features"
       - task: restart
       - "{{.BENCH_ENV}} bench/run.sh scale --namespaces=10 --routes=10"
       - task: restart

@@ -102,8 +102,23 @@ impl Prober {
 
     /// The reply, or in a word why there is none.
     pub async fn get(&self, address: &str, host: &str, path: &str, limit: Duration) -> Result<Reply, &'static str> {
-        let request = http::Request::get(format!("http://{address}{path}")).header(HOST, host).body(Empty::new());
-        let request = request.map_err(|_| "request")?;
+        self.ask(address, host, path, &[], limit).await
+    }
+
+    /// The same with headers of the caller's.
+    pub async fn ask(
+        &self,
+        address: &str,
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        limit: Duration,
+    ) -> Result<Reply, &'static str> {
+        let mut request = http::Request::get(format!("http://{address}{path}")).header(HOST, host);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(Empty::new()).map_err(|_| "request")?;
         let exchange = async {
             let response = self
                 .client

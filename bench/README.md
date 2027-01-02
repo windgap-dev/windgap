@@ -28,7 +28,7 @@ its own (`.bench/kubeconfig`); it does not touch the dev cluster or
 task bench:up        # the k3d cluster
 task bench:install   # Gateway API CRDs, MetalLB, the seven gateways, one Gateway each
 task bench:image     # the benchmark tool
-task bench:all       # every test, about two hours
+task bench:all       # every test, about three hours
 ```
 
 One test, or some gateways only:
@@ -59,7 +59,8 @@ update the tables of RESULTS.md and those numbers together.
   which takes ListenerSets from every namespace. MetalLB gives each an
   address; the tests call those addresses from a pod.
 - The tool (`windgap-bench`, this folder) runs as a pod. It is also the
-  backend of every route: a small HTTP server that answers 200.
+  backend of every route: a small HTTP server that answers 200, with one
+  port for HTTP/2 without TLS.
 - The load generator is [fortio](https://github.com/fortio/fortio), inside
   the tool's image.
 - The scale test makes real Services, with endpoints that point at the
@@ -76,6 +77,7 @@ update the tables of RESULTS.md and those numbers together.
 | Test | What it does | Passes when |
 | --- | --- | --- |
 | `traffic` | fortio through one gateway at a time: full speed for several numbers of connections, then a fixed rate for latency. Also the backend alone, as the ceiling. With `--payload=<bytes>` every request uploads a body of that size, and the numbers are kept as `traffic-upload-<KiB>k.json` | - |
+| `features` | fortio at full speed through a route that uses one feature of HTTPRoute, for each gateway that serves the feature: a query parameter match, a URL rewrite of host and path, a header filter of a backendRef, CORS, a request mirror, and a backend that speaks HTTP/2 without TLS. A plain route runs first as the number to compare with. Before each run a request shows that the gateway does what the route asks; a gateway that does not is left out for that feature. For the mirror, the share of requests that reached the mirror is counted | - |
 | `scale` | Creates namespaces full of routes, each with a Service and endpoints. Then changes a route every second and a Service's endpoints every two. Then deletes everything. Records CPU, memory and network of each controller and proxy, and how long until all routes are served. `--keepalive` holds 30 s requests open meanwhile | - |
 | `listenerset` | The same with tenants: each has a Service, a certificate of its own, a ListenerSet on every Gateway with a wildcard host name, and 16 routes on its ListenerSets. Requests go over TLS on port 443 | - |
 | `probe` | Creates routes one by one and times each until the gateway answers 200. `--burst` creates them back to back | - |

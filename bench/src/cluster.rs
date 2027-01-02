@@ -143,8 +143,9 @@ impl Cluster {
     }
 
     /// Runs the backend as a Deployment with a Service: port 80 and 8080 of
-    /// the Service are two ports of the same pods. Pods serve for
-    /// `drain_seconds` after they are told to stop.
+    /// the Service are two ports of the same pods, and port 8082 is a third
+    /// that speaks HTTP/2 without TLS. Pods serve for `drain_seconds` after
+    /// they are told to stop.
     pub async fn backend(&self, name: &str, replicas: u32, drain_seconds: u32) -> Result<()> {
         self.namespace(NAMESPACE, "backend").await?;
         let image = std::env::var("BENCH_IMAGE").unwrap_or_else(|_| "windgap-bench:0.0.1".to_string());
@@ -167,7 +168,7 @@ impl Cluster {
                             "name": "backend",
                             "image": image,
                             "imagePullPolicy": "IfNotPresent",
-                            "args": ["serve", "--port=8080", "--port=8081"],
+                            "args": ["serve", "--port=8080", "--port=8081", "--h2c-port=8082"],
                             "readinessProbe": {"httpGet": {"path": "/", "port": 8081}, "periodSeconds": 1},
                             "lifecycle": stop,
                             "resources": {"requests": {"cpu": "100m", "memory": "64Mi"}},
@@ -186,6 +187,7 @@ impl Cluster {
                 "ports": [
                     {"name": "http", "port": 80, "targetPort": 8080},
                     {"name": "http-alt", "port": 8080, "targetPort": 8081},
+                    {"name": "h2c", "port": 8082, "targetPort": 8082, "appProtocol": "kubernetes.io/h2c"},
                 ],
             },
         }))
