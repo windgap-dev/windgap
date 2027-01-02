@@ -252,24 +252,17 @@ mod tests {
         v3.listeners[0].routes.push(Arc::new(windgap_core::Route {
             name: "default/new/0".into(),
             hostnames: vec!["new.test".into()],
-            matches: vec![windgap_core::RouteMatch {
-                path: windgap_core::PathMatch::Prefix("/".into()),
-                method: None,
-                headers: vec![],
-            }],
-            request_headers: Default::default(),
-            response_headers: Default::default(),
-            redirect: None,
-            backends: vec![],
-            timeouts: Default::default(),
-            retry: None,
+            matches: vec![windgap_core::RouteMatch::default()],
+            ..Default::default()
         }));
         let patch = windgap_core::Patch::between(&v2, &v3).unwrap();
         send.send(Ok(pb::Snapshot::from(&patch))).await.unwrap();
         version(&table, "v3").await;
         let (method, headers) = (http::Method::GET, http::HeaderMap::new());
-        let request = windgap_core::RequestView { host: "new.test", method: &method, path: "/", headers: &headers };
-        assert_eq!(table.load().find(80, &request).map(|route| route.name().to_string()), Some("default/new/0".into()));
+        let request =
+            windgap_core::RequestView { host: "new.test", method: &method, path: "/", query: None, headers: &headers };
+        let found = table.load().find(80, &request).map(|found| found.route.name().to_string());
+        assert_eq!(found, Some("default/new/0".into()));
 
         // A patch for a snapshot the proxy does not have ends the stream,
         // and the table stays.

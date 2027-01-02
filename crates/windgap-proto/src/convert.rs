@@ -6,6 +6,7 @@ use windgap_core as core;
 
 use crate::v1alpha1 as pb;
 use crate::v1alpha1::path_match::Kind;
+use crate::v1alpha1::path_modifier::To;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ConvertError {
@@ -23,6 +24,10 @@ pub enum ConvertError {
     HeaderValue(String, String),
     #[error("route {0:?}: invalid redirect")]
     Redirect(String),
+    #[error("route {0:?}: a path to go to is empty")]
+    PathModifier(String),
+    #[error("backend {0:?}: unknown protocol {1}")]
+    Protocol(String, i32),
     #[error("route {0:?}: invalid retry status")]
     Retry(String),
     #[error("a patch names a listener or a route and holds none")]
@@ -118,6 +123,62 @@ fn modifier_to_pb(modifier: &core::HeaderModifier) -> Option<pb::HeaderModifier>
     })
 }
 
+fn path_to_pb(path: &core::PathModifier) -> pb::PathModifier {
+    let to = match path {
+        core::PathModifier::Full(full) => To::Full(full.clone()),
+        core::PathModifier::Prefix(prefix) => To::Prefix(prefix.clone()),
+    };
+    pb::PathModifier { to: Some(to) }
+}
+
+fn endpoints_to_pb(endpoints: &[SocketAddr]) -> Vec<pb::Endpoint> {
+    endpoints.iter().map(|e| pb::Endpoint { address: e.ip().to_string(), port: u32::from(e.port()) }).collect()
+}
+
+fn endpoints_from_pb(backend: &str, wire: Vec<pb::Endpoint>) -> Result<Vec<SocketAddr>, ConvertError> {
+    let endpoint = |e: pb::Endpoint| {
+        let ip = e.address.parse::<IpAddr>().ok();
+        let addr = ip.zip(u16::try_from(e.port).ok()).map(|(ip, port)| SocketAddr::new(ip, port));
+        addr.ok_or_else(|| ConvertError::Endpoint(backend.to_string(), e.address, e.port))
+    };
+    wire.into_iter().map(endpoint).collect()
+}
+
+fn protocol_to_pb(protocol: core::BackendProtocol) -> i32 {
+    match protocol {
+        core::BackendProtocol::Http1 => pb::BackendProtocol::Http1 as i32,
+        core::BackendProtocol::H2c => pb::BackendProtocol::H2c as i32,
+    }
+}
+
+/// A protocol this proxy does not know is one it cannot speak.
+fn protocol_from_pb(backend: &str, wire: i32) -> Result<core::BackendProtocol, ConvertError> {
+    match pb::BackendProtocol::try_from(wire) {
+        Ok(pb::BackendProtocol::Http1) => Ok(core::BackendProtocol::Http1),
+        Ok(pb::BackendProtocol::H2c) => Ok(core::BackendProtocol::H2c),
+        Err(_) => Err(ConvertError::Protocol(backend.to_string(), wire)),
+    }
+}
+
+fn rewrite_to_pb(rewrite: &core::Rewrite) -> pb::Rewrite {
+    pb::Rewrite { hostname: rewrite.hostname.clone().unwrap_or_default(), path: rewrite.path.as_ref().map(path_to_pb) }
+}
+
+fn rewrite_from_pb(route: &str, wire: pb::Rewrite) -> Result<core::Rewrite, ConvertError> {
+    Ok(core::Rewrite {
+        hostname: Some(wire.hostname).filter(|h| !h.is_empty()),
+        path: wire.path.map(|path| path_from_pb(route, path)).transpose()?,
+    })
+}
+
+fn path_from_pb(route: &str, wire: pb::PathModifier) -> Result<core::PathModifier, ConvertError> {
+    match wire.to {
+        Some(To::Full(full)) => Ok(core::PathModifier::Full(full)),
+        Some(To::Prefix(prefix)) => Ok(core::PathModifier::Prefix(prefix)),
+        None => Err(ConvertError::PathModifier(route.to_string())),
+    }
+}
+
 impl From<&core::Route> for pb::Route {
     fn from(r: &core::Route) -> Self {
         route_to_pb(r)
@@ -133,7 +194,9 @@ fn route_to_pb(r: &core::Route) -> pb::Route {
             hostname: redirect.hostname.clone().unwrap_or_default(),
             port: redirect.port.map_or(0, u32::from),
             status: u32::from(redirect.status.as_u16()),
+            path: redirect.path.as_ref().map(path_to_pb),
         }),
+        rewrite: r.rewrite.as_ref().map(rewrite_to_pb),
         timeouts: Some(pb::Timeouts {
             request_ms: millis(r.timeouts.request),
             backend_request_ms: millis(r.timeouts.backend_request),
@@ -163,6 +226,11 @@ fn route_to_pb(r: &core::Route) -> pb::Route {
                         .iter()
                         .map(|h| pb::HeaderMatch { name: h.name.to_string(), value: h.value.clone() })
                         .collect(),
+                    query: m
+                        .query
+                        .iter()
+                        .map(|q| pb::QueryMatch { name: q.name.clone(), value: q.value.clone() })
+                        .collect(),
                 }
             })
             .collect(),
@@ -173,11 +241,30 @@ fn route_to_pb(r: &core::Route) -> pb::Route {
                 name: b.name.clone(),
                 weight: b.weight,
                 resolved: b.resolved,
-                endpoints: b
-                    .endpoints
-                    .iter()
-                    .map(|e| pb::Endpoint { address: e.ip().to_string(), port: u32::from(e.port()) })
-                    .collect(),
+                endpoints: endpoints_to_pb(&b.endpoints),
+                request_headers: modifier_to_pb(&b.request_headers),
+                response_headers: modifier_to_pb(&b.response_headers),
+                rewrite: b.rewrite.as_ref().map(rewrite_to_pb),
+                protocol: protocol_to_pb(b.protocol),
+            })
+            .collect(),
+        cors: r.cors.as_ref().map(|cors| pb::Cors {
+            allow_origins: cors.allow_origins.clone(),
+            allow_credentials: cors.allow_credentials,
+            allow_methods: cors.allow_methods.clone(),
+            allow_headers: cors.allow_headers.clone(),
+            expose_headers: cors.expose_headers.clone(),
+            max_age: cors.max_age,
+        }),
+        mirrors: r
+            .mirrors
+            .iter()
+            .map(|mirror| pb::Mirror {
+                name: mirror.name.clone(),
+                endpoints: endpoints_to_pb(&mirror.endpoints),
+                protocol: protocol_to_pb(mirror.protocol),
+                numerator: mirror.numerator,
+                denominator: mirror.denominator,
             })
             .collect(),
     }
@@ -255,7 +342,8 @@ fn route_from_pb(r: pb::Route) -> Result<core::Route, ConvertError> {
                     Ok(core::HeaderMatch { name, value: h.value })
                 })
                 .collect::<Result<_, ConvertError>>()?;
-            Ok(core::RouteMatch { path, method, headers })
+            let query = m.query.into_iter().map(|q| core::QueryMatch { name: q.name, value: q.value }).collect();
+            Ok(core::RouteMatch { path, method, headers, query })
         })
         .collect::<Result<_, ConvertError>>()?;
 
@@ -263,17 +351,21 @@ fn route_from_pb(r: pb::Route) -> Result<core::Route, ConvertError> {
         .backends
         .into_iter()
         .map(|b| {
-            let endpoints = b
-                .endpoints
-                .iter()
-                .map(|e| {
-                    let invalid = || ConvertError::Endpoint(b.name.clone(), e.address.clone(), e.port);
-                    let ip: IpAddr = e.address.parse().map_err(|_| invalid())?;
-                    let port = u16::try_from(e.port).map_err(|_| invalid())?;
-                    Ok(SocketAddr::new(ip, port))
-                })
-                .collect::<Result<_, ConvertError>>()?;
-            Ok(core::Backend { name: b.name, weight: b.weight, resolved: b.resolved, endpoints })
+            let endpoints = endpoints_from_pb(&b.name, b.endpoints)?;
+            let request_headers = modifier_from_pb(&r.name, b.request_headers.unwrap_or_default())?;
+            let response_headers = modifier_from_pb(&r.name, b.response_headers.unwrap_or_default())?;
+            let rewrite = b.rewrite.map(|rewrite| rewrite_from_pb(&r.name, rewrite)).transpose()?;
+            let protocol = protocol_from_pb(&b.name, b.protocol)?;
+            Ok(core::Backend {
+                name: b.name,
+                weight: b.weight,
+                resolved: b.resolved,
+                endpoints,
+                request_headers,
+                response_headers,
+                rewrite,
+                protocol,
+            })
         })
         .collect::<Result<_, ConvertError>>()?;
 
@@ -290,6 +382,7 @@ fn route_from_pb(r: pb::Route) -> Result<core::Route, ConvertError> {
                     0 => None,
                     port => Some(u16::try_from(port).map_err(|_| invalid())?),
                 },
+                path: redirect.path.map(|path| path_from_pb(&r.name, path)).transpose()?,
                 status: u16::try_from(redirect.status)
                     .ok()
                     .and_then(|status| http::StatusCode::from_u16(status).ok())
@@ -298,6 +391,8 @@ fn route_from_pb(r: pb::Route) -> Result<core::Route, ConvertError> {
             })
         })
         .transpose()?;
+
+    let rewrite = r.rewrite.map(|rewrite| rewrite_from_pb(&r.name, rewrite)).transpose()?;
 
     let wire = r.timeouts.unwrap_or_default();
     let timeouts =
@@ -314,6 +409,28 @@ fn route_from_pb(r: pb::Route) -> Result<core::Route, ConvertError> {
         })
         .transpose()?;
 
+    let cors = r.cors.map(|cors| core::Cors {
+        allow_origins: cors.allow_origins,
+        allow_credentials: cors.allow_credentials,
+        allow_methods: cors.allow_methods,
+        allow_headers: cors.allow_headers,
+        expose_headers: cors.expose_headers,
+        max_age: cors.max_age,
+    });
+    let mirrors = r
+        .mirrors
+        .into_iter()
+        .map(|mirror| {
+            Ok(core::Mirror {
+                endpoints: endpoints_from_pb(&mirror.name, mirror.endpoints)?,
+                protocol: protocol_from_pb(&mirror.name, mirror.protocol)?,
+                name: mirror.name,
+                numerator: mirror.numerator,
+                denominator: mirror.denominator,
+            })
+        })
+        .collect::<Result<_, ConvertError>>()?;
+
     Ok(core::Route {
         name: r.name,
         hostnames: r.hostnames,
@@ -321,9 +438,12 @@ fn route_from_pb(r: pb::Route) -> Result<core::Route, ConvertError> {
         request_headers,
         response_headers,
         redirect,
+        rewrite,
         backends,
         timeouts,
         retry,
+        cors,
+        mirrors,
     })
 }
 
@@ -376,6 +496,7 @@ mod tests {
                             name: http::HeaderName::from_static("x-env"),
                             value: "canary".into(),
                         }],
+                        query: vec![core::QueryMatch { name: "animal".into(), value: "whale".into() }],
                     }],
                     request_headers: core::HeaderModifier {
                         set: vec![(http::HeaderName::from_static("x-set"), http::HeaderValue::from_static("a"))],
@@ -391,19 +512,56 @@ mod tests {
                         scheme: Some("https".into()),
                         hostname: None,
                         port: Some(8443),
+                        path: Some(core::PathModifier::Full("/moved".into())),
                         status: http::StatusCode::MOVED_PERMANENTLY,
+                    }),
+                    rewrite: Some(core::Rewrite {
+                        hostname: Some("inside.example.com".into()),
+                        // An empty prefix is one too: it takes the matched one away.
+                        path: Some(core::PathModifier::Prefix(String::new())),
                     }),
                     backends: vec![core::Backend {
                         name: "default/web:8080".into(),
                         weight: 3,
                         resolved: true,
                         endpoints: vec!["10.0.0.7:8080".parse().unwrap(), "[fd00::7]:8080".parse().unwrap()],
+                        request_headers: core::HeaderModifier {
+                            set: vec![(
+                                http::HeaderName::from_static("x-backend"),
+                                http::HeaderValue::from_static("d"),
+                            )],
+                            ..Default::default()
+                        },
+                        response_headers: core::HeaderModifier {
+                            remove: vec![http::HeaderName::from_static("x-internal")],
+                            ..Default::default()
+                        },
+                        rewrite: Some(core::Rewrite {
+                            hostname: None,
+                            path: Some(core::PathModifier::Prefix("/v2".into())),
+                        }),
+                        protocol: core::BackendProtocol::H2c,
                     }],
                     timeouts: core::Timeouts {
                         request: Some(Duration::from_secs(10)),
                         backend_request: Some(Duration::from_millis(2500)),
                     },
                     retry: Some(core::Retry { codes: vec![502, 503], attempts: 3, backoff: Duration::from_millis(25) }),
+                    cors: Some(core::Cors {
+                        allow_origins: vec!["https://*.example.com".into()],
+                        allow_credentials: true,
+                        allow_methods: vec!["GET".into(), "PUT".into()],
+                        allow_headers: vec!["x-ask".into()],
+                        expose_headers: vec!["*".into()],
+                        max_age: 600,
+                    }),
+                    mirrors: vec![core::Mirror {
+                        name: "default/shadow:8080".into(),
+                        endpoints: vec!["10.0.0.9:8080".parse().unwrap()],
+                        protocol: core::BackendProtocol::H2c,
+                        numerator: 1,
+                        denominator: 4,
+                    }],
                 })],
             }],
         };
@@ -417,14 +575,8 @@ mod tests {
         let route = |name: &str, path: core::PathMatch| {
             Arc::new(core::Route {
                 name: name.into(),
-                hostnames: vec![],
-                matches: vec![core::RouteMatch { path, method: None, headers: vec![] }],
-                request_headers: core::HeaderModifier::default(),
-                response_headers: core::HeaderModifier::default(),
-                redirect: None,
-                backends: vec![],
-                timeouts: core::Timeouts::default(),
-                retry: None,
+                matches: vec![core::RouteMatch { path, ..Default::default() }],
+                ..Default::default()
             })
         };
         let kept = route("default/a/0", core::PathMatch::Exact("/a".into()));

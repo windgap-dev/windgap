@@ -102,6 +102,38 @@ message Route {
   Retry retry = 8;
   // Applied to a backend's response before it goes to the client.
   HeaderModifier response_headers = 9;
+  // When set, the request goes to a backend with another host or path.
+  Rewrite rewrite = 10;
+  // When set, the route answers what a browser asks about other origins.
+  Cors cors = 11;
+  // Backends that get a copy of the route's requests.
+  repeated Mirror mirrors = 12;
+}
+
+// The CORS filter of a route rule.
+message Cors {
+  // "*" for every origin, or scheme://host[:port], where the host may be
+  // "*" or start with "*.".
+  repeated string allow_origins = 1;
+  bool allow_credentials = 2;
+  // In these three lists "*" stands for everything.
+  repeated string allow_methods = 3;
+  repeated string allow_headers = 4;
+  repeated string expose_headers = 5;
+  // Seconds a browser may keep the answer to a preflight.
+  uint32 max_age = 6;
+}
+
+// A backend that gets a copy of the requests of a route. What it answers is
+// dropped.
+message Mirror {
+  // namespace/service:port, for logs.
+  string name = 1;
+  repeated Endpoint endpoints = 2;
+  BackendProtocol protocol = 3;
+  // Of every `denominator` requests, `numerator` are copied.
+  uint32 numerator = 4;
+  uint32 denominator = 5;
 }
 
 // Timeouts of a route. Zero is no limit.
@@ -140,6 +172,23 @@ message Redirect {
   string hostname = 2;
   uint32 port = 3;
   uint32 status = 4;
+  PathModifier path = 5;
+}
+
+// Rewrite leaves every empty part as it was in the request.
+message Rewrite {
+  string hostname = 1;
+  PathModifier path = 2;
+}
+
+// PathModifier gives a request another path.
+message PathModifier {
+  oneof to {
+    // The whole path.
+    string full = 1;
+    // In place of the prefix that the request matched.
+    string prefix = 2;
+  }
 }
 
 message Match {
@@ -148,6 +197,8 @@ message Match {
   string method = 2;
   // All must match.
   repeated HeaderMatch headers = 3;
+  // All must match.
+  repeated QueryMatch query = 4;
 }
 
 message PathMatch {
@@ -167,6 +218,12 @@ message HeaderMatch {
   string value = 2;
 }
 
+// QueryMatch is a query parameter and the value it has to have.
+message QueryMatch {
+  string name = 1;
+  string value = 2;
+}
+
 message Backend {
   // namespace/service:port, for logs and metrics.
   string name = 1;
@@ -175,6 +232,21 @@ message Backend {
   // such a backend are answered with 500.
   bool resolved = 3;
   repeated Endpoint endpoints = 4;
+  // Applied after the route's own, to the requests this backend gets.
+  HeaderModifier request_headers = 5;
+  // Applied after the route's own, to the responses of this backend.
+  HeaderModifier response_headers = 6;
+  // For the requests this backend gets. A part it names goes before the same
+  // part of the route's rewrite.
+  Rewrite rewrite = 7;
+  BackendProtocol protocol = 8;
+}
+
+// What a backend speaks on a connection without TLS.
+enum BackendProtocol {
+  BACKEND_PROTOCOL_HTTP1 = 0;
+  // HTTP/2 from the first byte.
+  BACKEND_PROTOCOL_H2C = 1;
 }
 
 message Endpoint {

@@ -19,6 +19,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 bytes = "1"
 async-trait = "0.1"
 clap = { version = "4.6", features = ["derive", "env"] }
+form_urlencoded = "1"
 futures = "0.3"
 gateway-api = "0.23"
 h2 = "0.4"

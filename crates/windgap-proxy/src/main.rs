@@ -12,6 +12,8 @@ mod drain;
 #[cfg(test)]
 mod e2e;
 mod gateway;
+mod mirror;
+mod preface;
 mod runtimes;
 mod tls;
 
@@ -268,7 +270,7 @@ fn server_conf(threads: usize, drain_timeout_seconds: u64) -> ServerConf {
     }
 }
 
-type App = connections::Capped<HttpProxy<gateway::Gateway>>;
+type App = connections::Capped<preface::ByPreface<HttpProxy<gateway::Gateway>>>;
 type Proxy = runtimes::OwnSockets<Service<App>>;
 
 /// How a service binds the Gateway's ports.
@@ -304,7 +306,7 @@ fn proxy_services(
     // One count for all the runtimes.
     let connections = connections::Connections::new(app.limits().connections);
     let service = |&threads: &usize| {
-        let mut service = proxy_service(conf, app.clone(), listeners, certs, &binding, &connections)?;
+        let mut service = proxy_service(conf, app.for_runtime(), listeners, certs, &binding, &connections)?;
         service.threads = Some(threads);
         Ok(runtimes::OwnSockets(service))
     };
@@ -334,7 +336,8 @@ fn proxy_service(
         http2.max_header_list_size(bytes);
         proxy.h2_options = Some(http2);
     }
-    let app = connections::Capped::new(proxy, connections.clone());
+    let app = preface::ByPreface::new(proxy);
+    let app = connections::Capped::new(app, connections.clone());
     let mut service = Service::new("Pingora HTTP Proxy Service".to_string(), app);
     service.set_connection_filter(connections.clone());
     for (bind_port, listener) in listeners {

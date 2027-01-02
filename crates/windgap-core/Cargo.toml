@@ -8,5 +8,6 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+form_urlencoded.workspace = true
 http.workspace = true
 regex.workspace = true
