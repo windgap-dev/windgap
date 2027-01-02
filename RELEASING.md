@@ -91,11 +91,15 @@ Only the latest release gets fixes, as [SECURITY.md](SECURITY.md) says.
 
 ## Checking a signature
 
+The signatures are in the bundle format of cosign 3, so check them with cosign 3 or later:
+
 ```sh
 cosign verify ghcr.io/windgap-dev/windgap-proxy:1.4.2 \
   --certificate-identity-regexp '^https://github.com/windgap-dev/windgap/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+An older cosign does not read that format and answers `no signatures found`, although the image is signed. cosign 2.6 reads it with `--new-bundle-format`.
 
 The same command works for `windgap-controller` and for the charts (`ghcr.io/windgap-dev/charts/windgap:1.4.2`). The SBOM and the provenance of an image:
 
